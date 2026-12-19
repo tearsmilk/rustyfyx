@@ -18,6 +18,22 @@ public class Reference26 {
         h = 1;
     }
     public static void main(String[] args) {
+        for (long seed : new long[]{0, -245, 263, Long.MIN_VALUE, Long.MAX_VALUE}) {
+            var rng = new net.minecraft.world.level.levelgen.LegacyRandomSource(seed);
+            for (int i = 1; i <= 256; i++) {
+                add(rng.nextInt(i));
+                add(rng.nextInt(1073741825));
+                add(rng.nextLong());
+                add(Double.doubleToLongBits(rng.nextDouble()));
+            }
+            var noise = new net.minecraft.world.level.levelgen.synth.SimplexNoise(rng);
+            for (int x = -32; x <= 32; x++) {
+                for (int z = -32; z <= 32; z++) {
+                    add(Float.floatToIntBits(noise.get(x / 17., z / 31.)));
+                }
+            }
+        }
+        result("noise");
         var height = LevelHeightAccessor.create(-64,384);
         for (int i = -4096; i <= 4096; i++) {
             var p = new BlockPos(i * 7919, i, 31 - i * 8191);

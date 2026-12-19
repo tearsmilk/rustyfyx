@@ -18,6 +18,12 @@ impl Chunk {
     pub fn key(&self) -> ChunkKey {
         self.key
     }
+    pub fn fill(&mut self, state: u32) {
+        let bits = (32 - state.leading_zeros()).max(1).next_power_of_two();
+        self.blocks = BitStorage::new(bits, VOLUME);
+        self.blocks.fill(state);
+        self.occupied = if state == 0 { 0 } else { VOLUME };
+    }
     pub fn occupied(&self) -> usize {
         self.occupied
     }

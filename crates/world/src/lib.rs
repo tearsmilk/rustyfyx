@@ -2,6 +2,7 @@
 mod chunk;
 mod coords;
 pub mod java;
+pub mod noise;
 pub mod ray;
 pub mod storage;
 mod view;
@@ -97,7 +98,7 @@ impl World {
         })
     }
 
-    fn faces(&self, p: Position) -> impl Iterator<Item = Quad> + '_ {
+    pub fn faces(&self, p: Position) -> impl Iterator<Item = Quad> + '_ {
         (0..3).flat_map(move |axis| {
             [-1, 1].into_iter().filter_map(move |sign| {
                 let mut neighbor = p;

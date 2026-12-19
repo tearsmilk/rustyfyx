@@ -148,3 +148,25 @@ fn java_variable_integers() {
     }
     assert!(bytes.is_empty());
 }
+
+#[test]
+fn java_simplex_and_random() {
+    use rustyfyx_world::noise::{LegacyRandom, Simplex2};
+    let mut h = Digest(1);
+    for seed in [0, -245, 263, i64::MIN, i64::MAX] {
+        let mut rng = LegacyRandom::new(seed);
+        for i in 1..=256 {
+            h.add(rng.bounded(i));
+            h.add(rng.bounded(1073741825));
+            h.add(rng.next_i64());
+            h.add(rng.next_double().to_bits() as i64);
+        }
+        let noise = Simplex2::new(&mut rng);
+        for x in -32..=32 {
+            for z in -32..=32 {
+                h.add(noise.get(x as f64 / 17., z as f64 / 31.).to_bits() as i32);
+            }
+        }
+    }
+    h.check("noise");
+}

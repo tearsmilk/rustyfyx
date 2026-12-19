@@ -1,0 +1,279 @@
+use crate::terrain::*;
+use macroquad::prelude::*;
+use rustyfyx_world::{ChunkKey, Position, VOLUME, View, World};
+use std::collections::BTreeMap;
+
+pub const FOV: f32 = 1.12;
+const SKY: &str = r#"#version 100
+attribute vec3 position;
+uniform mat4 Model;
+uniform mat4 Projection;
+varying highp vec2 screen;
+void main(){
+    gl_Position=Projection*Model*vec4(position,1.);
+    screen=gl_Position.xy;
+}"#;
+const VERT: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+attribute vec4 normal;
+uniform mat4 Model;
+uniform mat4 Projection;
+uniform vec4 Eye;
+varying highp vec3 relative;
+varying highp vec2 uv;
+varying lowp vec3 tint;
+varying highp vec4 info;
+void main(){
+    gl_Position=Projection*Model*vec4(position,1.);
+    relative=position-Eye.xyz;
+    tint=color0.rgb/255.;
+    info=normal;
+    uv=texcoord;
+}"#;
+
+pub fn swatch(kind: u32) -> Color {
+    Color::from_hex(match kind {
+        GRASS => 0x96c756,
+        STONE => 0x96939e,
+        WOOD => 0x8c5141,
+        BLOOM => 0xff95bc,
+        LEAF => 0x328565,
+        SAND => 0xf2d098,
+        WATER => 0x32b8c5,
+        EARTH => 0x9d6949,
+        SNOW => 0xf6f5ff,
+        _ => 0xbd94df,
+    })
+}
+pub fn tint(c: Color, v: f32) -> Color {
+    Color::new((c.r * v).min(1.), (c.g * v).min(1.), (c.b * v).min(1.), 1.)
+}
+pub fn relative(p: Position, origin: Position) -> Vec3 {
+    Vec3::from_array(std::array::from_fn(|i| {
+        (i128::from(p[i]) - i128::from(origin[i])) as f32
+    }))
+}
+
+fn mesh(world: &World, key: ChunkKey, anchor: Position) -> Vec<Mesh> {
+    let Some(c) = world.chunk(key) else {
+        return vec![];
+    };
+    // A fully buried cube cannot contribute a face.
+    if c.occupied() == VOLUME
+        && (0..3).all(|axis| {
+            [-1, 1].iter().all(|d| {
+                let mut xyz = key.xyz();
+                xyz[axis] += d;
+                ChunkKey::new(xyz)
+                    .and_then(|k| world.chunk(k))
+                    .is_some_and(|c| c.occupied() == VOLUME)
+            })
+        })
+    {
+        return vec![];
+    }
+    let mut list = Vec::new();
+    let empty = || Mesh {
+        vertices: vec![],
+        indices: vec![],
+        texture: None,
+    };
+    let mut batch = empty();
+    for p in c.voxels() {
+        for quad in world.faces(p) {
+            if batch.vertices.len() >= 16000 {
+                list.push(batch);
+                batch = empty();
+            }
+            let id = world.state(p);
+            let points = quad.map(|q| {
+                Vec3::from_array(std::array::from_fn(|i| {
+                    (q[i] - i128::from(anchor[i])) as f32
+                }))
+            });
+            let n = (points[1] - points[0]).cross(points[3] - points[0]);
+            let seed = hash(p[0] ^ p[1].wrapping_mul(17), p[2]) as f32 / u32::MAX as f32;
+            let daylight = if n.y > 0.5 {
+                1.05
+            } else if n.y < -0.5 {
+                0.51
+            } else if n.x > 0.5 {
+                0.7
+            } else if n.x < -0.5 {
+                0.96
+            } else {
+                0.81
+            };
+            let mut shade = daylight * (0.91 + seed * 0.15);
+            if id == WATER {
+                shade = daylight * (0.94 + seed * 0.07);
+            }
+            // Overhead canopy shade is confined to the neighboring section.
+            if n.y > 0.5
+                && (1..=9).any(|dy| {
+                    p[1].checked_add(dy)
+                        .is_some_and(|y| world.solid([p[0], y, p[2]]))
+                })
+            {
+                shade *= 0.76;
+            }
+            let base = batch.vertices.len() as u16;
+            for (j, point) in points.into_iter().enumerate() {
+                let axis = if n.x != 0. {
+                    0
+                } else if n.y != 0. {
+                    1
+                } else {
+                    2
+                };
+                let mut a = [0; 3];
+                a[axis] = n[axis] as i64;
+                let mut b = a;
+                let mut both = a;
+                let u = (axis + 1) % 3;
+                let v = (axis + 2) % 3;
+                a[u] = if quad[j][u] == i128::from(p[u]) {
+                    -1
+                } else {
+                    1
+                };
+                b[v] = if quad[j][v] == i128::from(p[v]) {
+                    -1
+                } else {
+                    1
+                };
+                both[u] = a[u];
+                both[v] = b[v];
+                let neighbor =
+                    |d: Position| world.solid(std::array::from_fn(|i| p[i].saturating_add(d[i])));
+                let occlusion = if id == WATER {
+                    0
+                } else {
+                    u8::from(neighbor(a)) + u8::from(neighbor(b)) + u8::from(neighbor(both))
+                };
+                let light = shade * (1. - 0.105 * f32::from(occlusion));
+                let local = point - relative(p, anchor);
+                let uv = match axis {
+                    0 => vec2(local.z, local.y),
+                    1 => vec2(local.x, local.z),
+                    _ => vec2(local.x, local.y),
+                };
+                let mut vert = Vertex::new2(point, uv, tint(swatch(id), light));
+                vert.normal = vec4(id as f32, seed, n.y, light);
+                batch.vertices.push(vert);
+            }
+            batch
+                .indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    if !batch.indices.is_empty() {
+        list.push(batch);
+    }
+    list
+}
+
+pub struct Scene {
+    pub anchor: Position,
+    meshes: BTreeMap<ChunkKey, Vec<Mesh>>,
+    sky: Material,
+    land: Material,
+}
+impl Scene {
+    pub fn new(anchor: Position) -> Self {
+        let material = |vertex, fragment, name, depth| {
+            load_material(
+                ShaderSource::Glsl { vertex, fragment },
+                MaterialParams {
+                    pipeline_params: PipelineParams {
+                        depth_write: depth,
+                        depth_test: if depth {
+                            Comparison::LessOrEqual
+                        } else {
+                            Comparison::Always
+                        },
+                        ..Default::default()
+                    },
+                    uniforms: vec![UniformDesc::new(name, UniformType::Float4)],
+                    ..Default::default()
+                },
+            )
+            .expect("GL shader compilation")
+        };
+        Self {
+            anchor,
+            meshes: BTreeMap::new(),
+            sky: material(SKY, include_str!("sky.frag"), "Look", false),
+            land: material(VERT, include_str!("terrain.frag"), "Eye", true),
+        }
+    }
+    pub fn sync(&mut self, world: &World, center: ChunkKey) {
+        if relative(center.origin(), self.anchor).abs().max_element() > 512. {
+            self.anchor = center.origin();
+            self.meshes.clear();
+        }
+        let visible = View::new(center, [3, 3, 3]);
+        self.meshes.retain(|k, _| visible.contains(*k));
+        for key in visible.keys() {
+            if world.chunk(key).is_some() {
+                self.meshes
+                    .entry(key)
+                    .or_insert_with(|| mesh(world, key, self.anchor));
+            }
+        }
+    }
+    pub fn changed(&mut self, p: Position) {
+        // Neighbors may share an ambient-occlusion sample or a canopy shadow.
+        let lo = ChunkKey::of([
+            p[0].saturating_sub(1),
+            p[1].saturating_sub(9),
+            p[2].saturating_sub(1),
+        ])
+        .xyz();
+        let hi = ChunkKey::of(p.map(|x| x.saturating_add(1))).xyz();
+        self.meshes
+            .retain(|k, _| (0..3).any(|i| !(lo[i]..=hi[i]).contains(&k.xyz()[i])));
+    }
+    pub fn draw(&self, eye: Vec3, dir: Vec3, yaw: f32, pitch: f32) {
+        clear_background(SKYBLUE);
+        let aspect = screen_width() / screen_height().max(1.);
+        self.sky
+            .set_uniform("Look", vec4(yaw, pitch, aspect, (FOV * 0.5).tan()));
+        gl_use_material(&self.sky);
+        draw_rectangle(0., 0., screen_width(), screen_height(), WHITE);
+        gl_use_default_material();
+        set_camera(&Camera3D {
+            position: eye,
+            target: eye + dir,
+            up: Vec3::Y,
+            fovy: FOV,
+            z_near: 0.035,
+            z_far: 130.,
+            ..Default::default()
+        });
+        self.land
+            .set_uniform("Eye", eye.extend((get_time() % 3600.) as f32));
+        gl_use_material(&self.land);
+        let right = dir.cross(Vec3::Y).normalize();
+        let up = right.cross(dir);
+        let dy = (FOV * 0.5).tan();
+        let dx = dy * aspect;
+        for (k, parts) in &self.meshes {
+            let d = relative(k.origin(), self.anchor) + Vec3::splat(8.) - eye;
+            let z = d.dot(dir);
+            if z < -14.
+                || d.length_squared() > 70. * 70.
+                || d.dot(right).abs() > z * dx + 14. * (1. + dx * dx).sqrt()
+                || d.dot(up).abs() > z * dy + 14. * (1. + dy * dy).sqrt()
+            {
+                continue;
+            }
+            for part in parts {
+                draw_mesh(part);
+            }
+        }
+        gl_use_default_material();
+    }
+}

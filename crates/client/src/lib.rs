@@ -1,5 +1,7 @@
 //! Local client state. The storage provider owns the unloaded cubes.
+#[cfg(not(target_arch = "wasm32"))]
 mod directory;
+#[cfg(not(target_arch = "wasm32"))]
 pub use directory::DirectoryStore;
 mod timer;
 use rustyfyx_world::{Chunk, ChunkKey, Position, View, World};

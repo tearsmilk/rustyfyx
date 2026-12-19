@@ -87,6 +87,7 @@ fn failed_io_does_not_evict_or_lose_dirty_data() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn disk_restart_and_removal_do_not_affect_other_heights() {
     use rustyfyx_client::DirectoryStore;
     use std::{
