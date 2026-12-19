@@ -29,6 +29,9 @@ const LAND: &str = concat!(
 layout(location=1) centroid in vec3 relative;
 layout(location=2) centroid in vec3 tint;
 layout(location=3) centroid in vec4 info;
+layout(set=0,binding=1) uniform texture2D BlockAtlas;
+layout(set=0,binding=2) uniform sampler BlockFilter;
+vec4 sampleBlock(vec2 p){return texture(sampler2D(BlockAtlas,BlockFilter),p);}
 ",
     include_str!("terrain.frag")
 );
@@ -45,7 +48,34 @@ struct Pipelines {
 }
 
 impl Pipelines {
-    fn new(device: &w::Device, format: w::TextureFormat) -> Self {
+    fn new(
+        device: &w::Device,
+        queue: &w::Queue,
+        format: w::TextureFormat,
+        atlas: &crate::assets::Atlas,
+    ) -> Self {
+        let side = u32::from(atlas.side);
+        let texture = device.create_texture_with_data(
+            queue,
+            &w::TextureDescriptor {
+                label: Some("Block atlas"),
+                size: w::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: w::TextureDimension::D2,
+                format: w::TextureFormat::Rgba8Unorm,
+                usage: w::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            w::util::TextureDataOrder::LayerMajor,
+            &atlas.rgba,
+        );
+        let view = texture.create_view(&Default::default());
+        let filter = device.create_sampler(&w::SamplerDescriptor::default());
         let frame = device.create_buffer(&w::BufferDescriptor {
             label: Some("Camera and viewport"),
             size: 128,
@@ -54,24 +84,52 @@ impl Pipelines {
         });
         let bindings = device.create_bind_group_layout(&w::BindGroupLayoutDescriptor {
             label: Some("Frame"),
-            entries: &[w::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: w::ShaderStages::VERTEX_FRAGMENT,
-                ty: w::BindingType::Buffer {
-                    ty: w::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                w::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: w::ShaderStages::VERTEX_FRAGMENT,
+                    ty: w::BindingType::Buffer {
+                        ty: w::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                w::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: w::ShaderStages::FRAGMENT,
+                    ty: w::BindingType::Texture {
+                        sample_type: w::TextureSampleType::Float { filterable: true },
+                        view_dimension: w::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                w::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: w::ShaderStages::FRAGMENT,
+                    ty: w::BindingType::Sampler(w::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let group = device.create_bind_group(&w::BindGroupDescriptor {
             label: Some("Frame"),
             layout: &bindings,
-            entries: &[w::BindGroupEntry {
-                binding: 0,
-                resource: frame.as_entire_binding(),
-            }],
+            entries: &[
+                w::BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                w::BindGroupEntry {
+                    binding: 1,
+                    resource: w::BindingResource::TextureView(&view),
+                },
+                w::BindGroupEntry {
+                    binding: 2,
+                    resource: w::BindingResource::Sampler(&filter),
+                },
+            ],
         });
         let layout = device.create_pipeline_layout(&w::PipelineLayoutDescriptor {
             label: Some("Shared layout"),
@@ -151,9 +209,9 @@ impl Pipelines {
             attributes: &w::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32x3,3=>Float32x4],
         };
         let ui_layout = w::VertexBufferLayout {
-            array_stride: 24,
+            array_stride: 32,
             step_mode: w::VertexStepMode::Vertex,
-            attributes: &w::vertex_attr_array![0=>Float32x2,1=>Float32x4],
+            attributes: &w::vertex_attr_array![0=>Float32x2,1=>Float32x4,2=>Float32x2],
         };
         Self {
             sky: pipeline("sky", &fragment(SKY), &[], false, false, false),
@@ -206,11 +264,25 @@ impl Geometry {
 }
 
 #[derive(Default)]
-struct Overlay(Vec<[f32; 6]>);
+struct Overlay(Vec<[f32; 8]>);
 impl Canvas for Overlay {
+    fn tile(&mut self, points: [Vec2; 4], uv: [Vec2; 4], light: f32) {
+        self.0.extend([0, 1, 2, 0, 2, 3].map(|i| {
+            [
+                points[i].x,
+                points[i].y,
+                light,
+                light,
+                light,
+                1.,
+                uv[i].x,
+                uv[i].y,
+            ]
+        }));
+    }
     fn triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, col: Color) {
         self.0
-            .extend([a, b, c].map(|p| [p.x, p.y, col.r, col.g, col.b, col.a]));
+            .extend([a, b, c].map(|p| [p.x, p.y, col.r, col.g, col.b, col.a, -1., -1.]));
     }
     fn width(&self, s: &str) -> f32 {
         s.len() as f32 * 10.
@@ -302,7 +374,12 @@ impl Gpu {
         device.push_error_scope(w::ErrorFilter::Validation);
         surface.configure(&device, &config);
         let depth = Self::depth(&device, &config);
-        let passes = Pipelines::new(&device, config.format);
+        let passes = Pipelines::new(
+            &device,
+            &queue,
+            config.format,
+            &crate::assets::Atlas::load(),
+        );
         if let Some(e) = device.pop_error_scope().await {
             return Err(e.to_string());
         }
@@ -457,8 +534,13 @@ mod tests {
 
     #[test]
     fn pipelines_match_without_a_display() {
-        let (device, _queue) = w::Device::noop(&w::DeviceDescriptor::default());
-        let _ = Pipelines::new(&device, w::TextureFormat::Bgra8Unorm);
+        let (device, queue) = w::Device::noop(&w::DeviceDescriptor::default());
+        let _ = Pipelines::new(
+            &device,
+            &queue,
+            w::TextureFormat::Bgra8Unorm,
+            &crate::assets::Atlas::empty(),
+        );
     }
 
     #[test]

@@ -1,0 +1,308 @@
+//! Optional client resources. Read members directly and never unpack or run a JAR.
+pub struct Atlas {
+    pub side: u16,
+    pub rgba: Vec<u8>,
+}
+impl Atlas {
+    pub fn empty() -> Self {
+        Self {
+            side: 1,
+            rgba: vec![0; 4],
+        }
+    }
+    pub fn load() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            native::load()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::empty()
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use super::Atlas;
+    use image::{
+        RgbaImage,
+        imageops::{self, FilterType},
+    };
+    use serde_json::Value;
+    use std::{
+        collections::HashMap,
+        env,
+        fs::File,
+        io::{Cursor, Read, Seek},
+        path::PathBuf,
+    };
+    use zip::ZipArchive;
+
+    const TILE: u32 = 64;
+    const GRID: u32 = 8;
+    const WHITE: [u8; 3] = [255; 3];
+    const MAX_ENTRY: u64 = 4 * 1024 * 1024;
+    type Pack<R> = Vec<ZipArchive<R>>;
+
+    pub fn load() -> Atlas {
+        let paths: Vec<PathBuf> = match env::var_os("RUSTYFYX_RESOURCES") {
+            Some(paths) => env::split_paths(&paths).collect(),
+            None => ["client.jar", "resourcepack.zip"]
+                .map(PathBuf::from)
+                .into_iter()
+                .filter(|p| p.exists())
+                .collect(),
+        };
+        let mut packs = Vec::new();
+        for path in paths {
+            let file = File::open(&path).map_err(zip::result::ZipError::Io);
+            match file.and_then(ZipArchive::new) {
+                Ok(pack) => {
+                    eprintln!("Resource archive: {}", path.display());
+                    packs.push(pack);
+                }
+                Err(e) => eprintln!("Skipping {}: {e}", path.display()),
+            }
+        }
+        if packs.is_empty() {
+            return Atlas::empty();
+        }
+        build(&mut packs)
+    }
+
+    fn entry<R: Read + Seek>(pack: &mut ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
+        let mut f = pack.by_name(name).ok()?;
+        if f.size() > MAX_ENTRY {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        (&mut f).take(MAX_ENTRY + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= MAX_ENTRY).then_some(bytes)
+    }
+
+    fn resource(name: &str, folder: &str, extension: &str) -> String {
+        let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+        format!("assets/{namespace}/{folder}/{path}.{extension}")
+    }
+
+    fn png<R: Read + Seek>(packs: &mut Pack<R>, name: &str) -> Option<RgbaImage> {
+        let path = resource(name, "textures", "png");
+        packs.iter_mut().rev().find_map(|pack| {
+            let bytes = entry(pack, &path)?;
+            let mut reader =
+                image::io::Reader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+            let mut limits = image::io::Limits::default();
+            limits.max_image_width = Some(512);
+            limits.max_image_height = Some(16384);
+            limits.max_alloc = Some(48 * 1024 * 1024);
+            reader.limits(limits);
+            let im = reader.decode().ok()?.to_rgba8();
+            let w = im.width();
+            (w > 0 && im.height() >= w && im.height() % w == 0).then_some(im)
+        })
+    }
+
+    // Resolve child overrides first, then aliases against the combined texture table.
+    // Cap both walks so cyclic parents and texture references cannot stall startup.
+    fn model<R: Read + Seek>(packs: &mut Pack<R>, block: &str) -> HashMap<String, String> {
+        let mut name = format!("block/{block}");
+        let mut textures = HashMap::new();
+        for _ in 0..12 {
+            let path = resource(&name, "models", "json");
+            let Some(json): Option<Value> = packs.iter_mut().rev().find_map(|pack| {
+                let bytes = entry(pack, &path)?;
+                serde_json::from_slice(&bytes).ok()
+            }) else {
+                break;
+            };
+            if let Some(fields) = json.get("textures").and_then(Value::as_object) {
+                for (key, value) in fields {
+                    if let Some(v) = value.as_str() {
+                        textures.entry(key.clone()).or_insert_with(|| v.to_owned());
+                    }
+                }
+            }
+            let Some(parent) = json.get("parent").and_then(Value::as_str) else {
+                break;
+            };
+            name = parent.to_owned();
+        }
+        textures
+    }
+    fn resolve<'a>(table: &'a HashMap<String, String>, mut key: &'a str) -> Option<&'a str> {
+        for _ in 0..16 {
+            let value = table.get(key)?;
+            match value.strip_prefix('#') {
+                Some(alias) => key = alias,
+                None => return Some(value),
+            }
+        }
+        None
+    }
+
+    // 26.3 ColorMapColorUtil.get, with the non-snowy plains climate.
+    fn climate(temp: f32, rain: f32) -> (u32, u32) {
+        let temp = f64::from(temp);
+        (
+            ((1. - temp) * 255.) as u32,
+            ((1. - f64::from(rain) * temp) * 255.) as u32,
+        )
+    }
+    fn biome<R: Read + Seek>(packs: &mut Pack<R>, name: &str, fallback: [u8; 3]) -> [u8; 3] {
+        let (x, y) = climate(0.8, 0.4);
+        if let Some(map) = png(packs, name).filter(|m| m.dimensions() == (256, 256)) {
+            let [r, g, b, _] = map.get_pixel(x, y).0;
+            [r, g, b]
+        } else {
+            fallback
+        }
+    }
+
+    fn tile(src: &RgbaImage, frame: u32, color: [u8; 3]) -> RgbaImage {
+        let edge = src.width();
+        let square = imageops::crop_imm(src, 0, edge * frame, edge, edge);
+        let mut out = imageops::resize(&*square, TILE, TILE, FilterType::Nearest);
+        for p in out.pixels_mut() {
+            for (c, tint) in p.0.iter_mut().zip(color) {
+                *c = (u16::from(*c) * u16::from(tint) / 255) as u8;
+            }
+        }
+        out
+    }
+    fn put(atlas: &mut RgbaImage, index: u32, pixels: &RgbaImage) {
+        imageops::replace(
+            atlas,
+            pixels,
+            (index % GRID * TILE).into(),
+            (index / GRID * TILE).into(),
+        );
+    }
+
+    fn build<R: Read + Seek>(packs: &mut Pack<R>) -> Atlas {
+        let mut atlas = RgbaImage::new(GRID * TILE, GRID * TILE);
+        let grass = biome(packs, "colormap/grass", [145, 189, 89]);
+        let leaves = biome(packs, "colormap/foliage", [119, 171, 47]);
+        let mut loaded = 0;
+        // Keep indices in sync with terrain.frag. 32..64 hold water frames.
+        for (index, block, key, fallback, color) in [
+            (0, "grass_block", "top", "grass_block_top", grass),
+            (1, "stone", "all", "stone", WHITE),
+            (2, "oak_log", "side", "oak_log", WHITE),
+            (3, "cherry_leaves", "all", "cherry_leaves", WHITE),
+            (4, "oak_leaves", "all", "oak_leaves", leaves),
+            (5, "sand", "all", "sand", WHITE),
+            (7, "dirt", "all", "dirt", WHITE),
+            (8, "snow_block", "all", "snow", WHITE),
+            (9, "grass_block", "side", "grass_block_side", WHITE),
+            (10, "oak_log", "end", "oak_log_top", WHITE),
+            (11, "grass_block", "bottom", "dirt", WHITE),
+        ] {
+            let table = model(packs, block);
+            let fallback = format!("block/{fallback}");
+            let name = resolve(&table, key).unwrap_or(&fallback);
+            let Some(src) = png(packs, name) else {
+                continue;
+            };
+            let mut pixels = tile(&src, 0, color);
+            if index == 9 {
+                let overlay =
+                    resolve(&table, "overlay").unwrap_or("block/grass_block_side_overlay");
+                if let Some(layer) = png(packs, overlay) {
+                    imageops::overlay(&mut pixels, &tile(&layer, 0, grass), 0, 0);
+                }
+            }
+            // Fast, opaque foliage matches the current solid-face culling rules.
+            if index == 3 || index == 4 {
+                for p in pixels.pixels_mut() {
+                    if p[3] < 128 {
+                        p.0 = if index == 3 {
+                            [114, 60, 79, 255]
+                        } else {
+                            [24, 60, 21, 255]
+                        };
+                    }
+                }
+            }
+            put(&mut atlas, index, &pixels);
+            loaded += 1;
+        }
+        if let Some(src) = png(packs, "block/water_still") {
+            let frames = src.height() / src.width();
+            for i in 0..32 {
+                put(&mut atlas, 32 + i, &tile(&src, i % frames, [63, 118, 228]));
+            }
+            loaded += 1;
+        }
+        eprintln!("Loaded {loaded}/12 block texture slots");
+        if loaded == 0 {
+            return Atlas::empty();
+        }
+        Atlas {
+            side: atlas.width() as u16,
+            rgba: atlas.into_raw(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::Write;
+        fn pack(files: &[(&str, &[u8])]) -> ZipArchive<Cursor<Vec<u8>>> {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for (path, bytes) in files {
+                zip.start_file(*path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            ZipArchive::new(zip.finish().unwrap()).unwrap()
+        }
+        fn pixel(r: u8) -> Vec<u8> {
+            let mut data = Cursor::new(Vec::new());
+            RgbaImage::from_pixel(1, 1, image::Rgba([r, 15, 27, 255]))
+                .write_to(&mut data, image::ImageFormat::Png)
+                .unwrap();
+            data.into_inner()
+        }
+        #[test]
+        fn colormap_uses_java_float_temperature() {
+            assert_eq!(climate(0.8, 0.4), (50, 173));
+        }
+        #[test]
+        fn child_aliases_and_last_valid_pack_win() {
+            let path = "assets/example/textures/block/custom.png";
+            let base = pack(&[
+                (
+                    "assets/minecraft/models/block/stone.json",
+                    br##"{"parent":"block/test","textures":{"base":"example:block/custom"}}"##,
+                ),
+                (
+                    "assets/minecraft/models/block/test.json",
+                    br##"{"textures":{"all":"#base","base":"block/unused"}}"##,
+                ),
+                (path, &pixel(42)),
+            ]);
+            let atlas = build(&mut vec![
+                base,
+                pack(&[(path, &pixel(88))]),
+                pack(&[(path, b"bad")]),
+            ]);
+            let start = 4 * TILE as usize;
+            assert_eq!(&atlas.rgba[start..start + 4], &[88, 15, 27, 255]);
+            assert_eq!(&atlas.rgba[..4], &[0; 4]);
+        }
+        #[test]
+        fn missing_textures_and_cycles_are_safe() {
+            let aliases = HashMap::from([
+                ("a".to_string(), "#b".into()),
+                ("b".to_string(), "#a".into()),
+            ]);
+            assert_eq!(resolve(&aliases, "a"), None);
+            let mut packs = vec![pack(&[(
+                "assets/minecraft/models/block/stone.json",
+                br#"{"parent":"block/stone"}"#,
+            )])];
+            assert_eq!(build(&mut packs).side, 1);
+        }
+    }
+}

@@ -1,3 +1,4 @@
+mod assets;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop;
 mod frustum;
@@ -254,7 +255,7 @@ async fn gl_game() {
         }
         set_default_camera();
         hud::draw(
-            &mut hud::GlCanvas,
+            &mut hud::GlCanvas(&gl.atlas),
             &game,
             screen_width(),
             screen_height(),

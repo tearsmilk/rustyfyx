@@ -24,6 +24,15 @@ void main(){
         base+=vec3(.38,.23,.13)*pow(max(0.,dot(normalize(relative.xz),normalize(vec2(-.84,-.61)))),22.);
     }
     vec3 rgb=base*mix(vec3(.86,.95,1.08),vec3(1.,1.,1.),smoothstep(.5,.96,info.w))+grain*(1.-smoothstep(8.,34.,dist));
+    // 8 x 8 atlas, nearest sampling. Transparent slots keep the demo material.
+    float slot=floor(kind+0.5)-1.;
+    if(abs(kind-1.)<.1) slot=info.z>.5?0.:(info.z<-.5?11.:9.);
+    if(abs(kind-3.)<.1 && abs(info.z)>.5) slot=10.;
+    if(abs(kind-7.)<.1) slot=32.+mod(floor(Eye.w*10.),32.);
+    vec2 faceUV=vec2(uv.x,info.z>.5?uv.y:1.-uv.y);
+    vec2 cellIndex=vec2(mod(slot,8.),floor(slot/8.));
+    vec4 texel=sampleBlock((cellIndex+clamp(faceUV,.001,.999))/8.);
+    if(texel.a>.0 && kind>=.5 && kind<9.5) rgb=texel.rgb*info.w;
     float fog=smoothstep(14.,50.,dist);
     vec3 haze=mix(vec3(.47,.725,.855),vec3(1.,.876,.716),smoothstep(.52,1.,fog));
     out_color=vec4(mix(rgb,haze,fog),1.);

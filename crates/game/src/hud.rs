@@ -7,6 +7,7 @@ use macroquad::prelude::*;
 
 pub trait Canvas {
     fn triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color);
+    fn tile(&mut self, points: [Vec2; 4], uv: [Vec2; 4], light: f32);
     fn text(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color);
     fn width(&self, s: &str) -> f32;
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, col: Color) {
@@ -22,8 +23,23 @@ pub trait Canvas {
         self.rect(x + w - t, y + t, t, h - t - t, color);
     }
 }
-pub struct GlCanvas;
-impl Canvas for GlCanvas {
+pub struct GlCanvas<'a>(pub &'a Texture2D);
+impl Canvas for GlCanvas<'_> {
+    fn tile(&mut self, points: [Vec2; 4], uv: [Vec2; 4], light: f32) {
+        if self.0.width() <= 1. {
+            return;
+        }
+        let vertices = points
+            .into_iter()
+            .zip(uv)
+            .map(|(p, t)| Vertex::new2(p.extend(0.), t, tint(WHITE, light)))
+            .collect();
+        draw_mesh(&Mesh {
+            vertices,
+            indices: vec![0, 1, 2, 0, 2, 3],
+            texture: Some(self.0.clone()),
+        });
+    }
     fn triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color) {
         draw_triangle(a, b, c, color);
     }
@@ -35,19 +51,35 @@ impl Canvas for GlCanvas {
     }
 }
 
-fn icon(canvas: &mut impl Canvas, center: Vec2, r: f32, c: Color) {
+fn icon(canvas: &mut impl Canvas, center: Vec2, r: f32, id: u32) {
+    let c = swatch(id);
+    let top_tile = if id == crate::terrain::WOOD {
+        10
+    } else {
+        id - 1
+    };
+    let side_tile = if id == crate::terrain::GRASS {
+        9
+    } else {
+        id - 1
+    };
     let pt = |x, y| center + vec2(x, y) * r;
-    let mut face = |[a, b, d, e]: [Vec2; 4], color| {
+    let mut face = |[a, b, d, e]: [Vec2; 4], slot: u32, light: f32| {
+        let color = tint(c, light);
         canvas.triangle(a, b, d, color);
         canvas.triangle(a, d, e, color);
+        let cell = vec2((slot % 8) as f32, (slot / 8) as f32);
+        let uv = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]
+            .map(|p| (cell + p * 0.998 + Vec2::splat(0.001)) / 8.);
+        canvas.tile([a, b, d, e], uv, light.min(1.));
     };
     let l = pt(-1., -0.46);
     let top = pt(0., -1.);
     let right = pt(1., -0.46);
     let m = pt(0., 0.07);
-    face([l, top, right, m], tint(c, 1.12));
-    face([l, m, pt(0., 1.1), pt(-1., 0.56)], tint(c, 0.85));
-    face([m, right, pt(1., 0.56), pt(0., 1.1)], tint(c, 0.64));
+    face([l, top, right, m], top_tile, 1.12);
+    face([l, m, pt(0., 1.1), pt(-1., 0.56)], side_tile, 0.85);
+    face([m, right, pt(1., 0.56), pt(0., 1.1)], side_tile, 0.64);
 }
 pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
     let player = &game.player;
@@ -138,7 +170,7 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
             canvas,
             vec2(x + size * 0.53, bottom + size * 0.54),
             size * 0.265,
-            swatch(id),
+            id,
         );
         canvas.text(
             &(i + 1).to_string(),

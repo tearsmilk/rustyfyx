@@ -156,9 +156,9 @@ fn mesh(world: &World, key: ChunkKey, anchor: Position) -> Vec<Mesh> {
                 let light = shade * (1. - 0.105 * f32::from(occlusion));
                 let local = point - relative(p, anchor);
                 let uv = match axis {
-                    0 => vec2(local.z, local.y),
+                    0 => vec2(if n.x > 0. { 1. - local.z } else { local.z }, local.y),
                     1 => vec2(local.x, local.z),
-                    _ => vec2(local.x, local.y),
+                    _ => vec2(if n.z < 0. { 1. - local.x } else { local.x }, local.y),
                 };
                 let mut vert = Vertex::new2(point, uv, tint(swatch(id), light));
                 vert.normal = vec4(id as f32, seed, n.y, light);
@@ -188,6 +188,8 @@ pub struct Batch {
 pub struct Gl {
     sky: Material,
     land: Material,
+    // Miniquad stores the raw handle. Keep the texture alive with the material.
+    pub atlas: Texture2D,
 }
 impl Gl {
     pub fn new() -> Self {
@@ -204,13 +206,21 @@ impl Gl {
                         },
                         ..Default::default()
                     },
+                    textures: if depth {
+                        vec!["BlockAtlas".to_owned()]
+                    } else {
+                        vec![]
+                    },
                     uniforms: vec![UniformDesc::new(name, UniformType::Float4)],
-                    ..Default::default()
                 },
             )
             .expect("GL shader compilation")
         };
-        Self {
+        let pixels = crate::assets::Atlas::load();
+        let texture = Texture2D::from_rgba8(pixels.side, pixels.side, &pixels.rgba);
+        texture.set_filter(FilterMode::Nearest);
+        let gl = Self {
+            atlas: texture,
             sky: material(
                 SKY,
                 concat!(
@@ -235,6 +245,8 @@ varying highp vec3 relative;
 varying lowp vec3 tint;
 varying highp vec4 info;
 uniform vec4 Eye;
+uniform sampler2D BlockAtlas;
+vec4 sampleBlock(vec2 p){return texture2D(BlockAtlas,p);}
 #define out_color gl_FragColor
 "#,
                     include_str!("terrain.frag")
@@ -242,7 +254,9 @@ uniform vec4 Eye;
                 "Eye",
                 true,
             ),
-        }
+        };
+        gl.land.set_texture("BlockAtlas", gl.atlas.clone());
+        gl
     }
 }
 impl Scene {
