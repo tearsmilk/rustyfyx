@@ -1,10 +1,3 @@
-#version 100
-precision highp float;
-varying highp vec2 uv;
-varying highp vec3 relative;
-varying lowp vec3 tint;
-varying highp vec4 info;
-uniform vec4 Eye;
 float hash(vec2 p) {
     vec3 a=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
     a+=dot(a,a.yzx+33.33);
@@ -33,5 +26,5 @@ void main(){
     vec3 rgb=base*mix(vec3(.86,.95,1.08),vec3(1.,1.,1.),smoothstep(.5,.96,info.w))+grain*(1.-smoothstep(8.,34.,dist));
     float fog=smoothstep(14.,50.,dist);
     vec3 haze=mix(vec3(.47,.725,.855),vec3(1.,.876,.716),smoothstep(.52,1.,fog));
-    gl_FragColor=vec4(mix(rgb,haze,fog),1.);
+    out_color=vec4(mix(rgb,haze,fog),1.);
 }

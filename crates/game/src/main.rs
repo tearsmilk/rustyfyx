@@ -1,3 +1,10 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop;
+mod frustum;
+#[cfg(not(target_arch = "wasm32"))]
+mod gpu;
+#[cfg(not(target_arch = "wasm32"))]
+mod graphics;
 mod hud;
 mod player;
 mod render;
@@ -5,7 +12,7 @@ mod terrain;
 
 use macroquad::prelude::*;
 use player::Player;
-use render::{Scene, relative};
+use render::{Gl, Scene, relative};
 use rustyfyx_client::ClientWorld;
 use rustyfyx_world::{ChunkKey, View};
 use terrain::{Landscape, PALETTE};
@@ -13,7 +20,7 @@ use terrain::{Landscape, PALETTE};
 fn window() -> macroquad::conf::Conf {
     macroquad::conf::Conf {
         miniquad_conf: Conf {
-            window_title: "Rustyfyx  /  Blossom Valley".into(),
+            window_title: "Rustyfyx  /  Blossom Valley  /  OpenGL".into(),
             window_width: 1152,
             window_height: 720,
             ..Default::default()
@@ -24,62 +31,96 @@ fn window() -> macroquad::conf::Conf {
     }
 }
 
-fn axis(a: KeyCode, b: KeyCode) -> f32 {
-    f32::from(u8::from(is_key_down(a))) - f32::from(u8::from(is_key_down(b)))
+#[derive(Default)]
+struct Input {
+    down: std::collections::HashSet<KeyCode>,
+    pressed: std::collections::HashSet<KeyCode>,
+    delta: Vec2,
+    left: bool,
+    right: bool,
+    wheel: f32,
+}
+impl Input {
+    fn key(&self, k: KeyCode) -> bool {
+        self.pressed.contains(&k)
+    }
+    fn axis(&self, a: KeyCode, b: KeyCode) -> f32 {
+        f32::from(u8::from(self.down.contains(&a))) - f32::from(u8::from(self.down.contains(&b)))
+    }
 }
 
-#[macroquad::main(window)]
-async fn main() {
-    let mut store = Landscape::new("worlds/blossom-v1");
-    let spawn = Player::spawn(store.height(8, 15));
-    let mut player = spawn;
-    let mut scene = Scene::new(spawn.base);
-    let mut client = ClientWorld::default();
-    let mut locked = false;
-    let mut help = false;
-    let mut slot = 0;
-    let mut failed = false;
-    let mut mouse: Vec2 = mouse_position().into();
-    let mut previous = None;
-    let mut spawning = true;
-    prevent_quit();
-    loop {
-        if is_quit_requested() {
-            if let Err(e) = client.flush(&mut store) {
-                error!("{e}");
-            }
-            break;
+struct Game {
+    store: Landscape,
+    spawn: Player,
+    player: Player,
+    scene: Scene,
+    client: ClientWorld,
+    locked: bool,
+    help: bool,
+    slot: usize,
+    failed: bool,
+    loading_error: bool,
+    previous: Option<ChunkKey>,
+    spawning: bool,
+    target: Option<Vec3>,
+    #[cfg(not(target_arch = "wasm32"))]
+    graphics: graphics::Settings,
+}
+impl Game {
+    fn new(#[cfg(not(target_arch = "wasm32"))] api: graphics::Api) -> Self {
+        let store = Landscape::new("worlds/blossom-v1");
+        let spawn = Player::spawn(store.height(8, 15));
+        Self {
+            store,
+            spawn,
+            player: spawn,
+            scene: Scene::new(spawn.base),
+            client: ClientWorld::default(),
+            locked: false,
+            help: false,
+            slot: 0,
+            failed: false,
+            loading_error: false,
+            previous: None,
+            spawning: true,
+            target: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            graphics: graphics::Settings::new(api),
         }
-        let dt = get_frame_time().clamp(0., 0.08);
-        let now: Vec2 = mouse_position().into();
-        let click = is_mouse_button_pressed(MouseButton::Left);
-        let edit = locked;
-        if is_key_pressed(KeyCode::Escape) {
-            set_cursor_grab(false);
-            show_mouse(true);
-            locked = false;
-        } else if !locked && click {
-            set_cursor_grab(true);
-            show_mouse(false);
-            locked = true;
-        } else if locked {
-            let d = now - mouse;
-            player.yaw += d.x * 0.0026;
-            player.pitch -= d.y * 0.0026;
+    }
+    fn eye(&self) -> Vec3 {
+        relative(self.player.base, self.scene.anchor) + self.player.sub
+    }
+    fn update(&mut self, input: &Input, dt: f32) {
+        let dt = dt.clamp(0., 0.08);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.graphics.handle(input) {
+            self.locked = false;
+            return;
         }
-        mouse = now;
-        if is_key_pressed(KeyCode::H) {
-            help = !help;
+        let click = input.left;
+        let edit = self.locked;
+        if input.key(KeyCode::Escape) {
+            self.locked = false;
+        } else if !self.locked && click {
+            self.locked = true;
+        } else if self.locked {
+            self.player.yaw += input.delta.x * 0.0026;
+            self.player.pitch -= input.delta.y * 0.0026;
         }
-        if is_key_pressed(KeyCode::F) {
-            player.flying = !player.flying;
+        self.loading_error = false;
+        if input.key(KeyCode::H) {
+            self.help = !self.help;
         }
-        player.yaw += axis(KeyCode::Right, KeyCode::Left) * dt * 1.9;
-        player.pitch =
-            (player.pitch + axis(KeyCode::Up, KeyCode::Down) * dt * 1.6).clamp(-1.54, 1.54);
-        if is_key_pressed(KeyCode::R) {
-            player = spawn;
-            spawning = true;
+        if input.key(KeyCode::F) {
+            self.player.flying = !self.player.flying;
+        }
+        self.player.yaw += input.axis(KeyCode::Right, KeyCode::Left) * dt * 1.9;
+        self.player.pitch = (self.player.pitch + input.axis(KeyCode::Up, KeyCode::Down) * dt * 1.6)
+            .clamp(-1.54, 1.54);
+        if input.key(KeyCode::R) {
+            self.player = self.spawn;
+            self.spawning = true;
         }
         let keys = [
             KeyCode::Key1,
@@ -89,83 +130,136 @@ async fn main() {
             KeyCode::Key5,
             KeyCode::Key6,
         ];
-        if let Some(i) = keys.into_iter().position(is_key_pressed) {
-            slot = i;
+        if let Some(i) = keys.into_iter().position(|k| input.key(k)) {
+            self.slot = i;
         }
-        let wheel = mouse_wheel().1;
+        let wheel = input.wheel;
         if wheel != 0. {
-            slot = (slot as i32 - wheel.signum() as i32).rem_euclid(PALETTE.len() as i32) as usize;
+            self.slot = (self.slot as i32 - wheel.signum() as i32).rem_euclid(PALETTE.len() as i32)
+                as usize;
         }
-        let mut step = player;
-        if previous.is_some() && !spawning {
-            let input = vec3(
-                axis(KeyCode::D, KeyCode::A),
-                axis(KeyCode::Space, KeyCode::Q),
-                axis(KeyCode::W, KeyCode::S),
+        let mut step = self.player;
+        if self.previous.is_some() && !self.spawning {
+            let movement = vec3(
+                input.axis(KeyCode::D, KeyCode::A),
+                input.axis(KeyCode::Space, KeyCode::Q),
+                input.axis(KeyCode::W, KeyCode::S),
             );
-            step.advance(client.world(), input, dt, is_key_down(KeyCode::LeftShift));
+            step.advance(
+                self.client.world(),
+                movement,
+                dt,
+                input.down.contains(&KeyCode::LeftShift),
+            );
         }
         let center = ChunkKey::of(step.base);
-        if previous != Some(center) {
-            if let Err(e) = client.move_to(View::new(center, [4, 4, 4]), &mut store) {
-                error!("Loading world: {e}");
-                failed = true;
-                if previous.is_none() || spawning {
-                    clear_background(BLACK);
-                    draw_text(
-                        "Could not load the world. Check the save data.",
-                        25.,
-                        50.,
-                        24.,
-                        WHITE,
-                    );
-                    next_frame().await;
-                    continue;
+        if self.previous != Some(center) {
+            if let Err(e) = self
+                .client
+                .move_to(View::new(center, [4, 4, 4]), &mut self.store)
+            {
+                eprintln!("Loading world: {e}");
+                self.failed = true;
+                if self.previous.is_none() || self.spawning {
+                    self.loading_error = true;
+                    return;
                 }
             } else {
-                scene.sync(client.world(), center);
-                previous = Some(center);
-                player = step;
+                self.scene.sync(self.client.world(), center);
+                self.previous = Some(center);
+                self.player = step;
             }
         } else {
-            player = step;
+            self.player = step;
         }
-        if spawning {
-            spawning = !player.clear_spawn(client.world());
-            if previous != Some(ChunkKey::of(player.base)) {
-                next_frame().await;
-                continue;
+        if self.spawning {
+            self.spawning = !self.player.clear_spawn(self.client.world());
+            if self.previous != Some(ChunkKey::of(self.player.base)) {
+                return;
             }
         }
-        let mut target = player.target(client.world());
-        if let Some((hit, last)) = target.filter(|_| locked && edit) {
+        let mut target = self.player.target(self.client.world());
+        if let Some((hit, last)) = target.filter(|_| self.locked && edit) {
             let change = if click {
                 Some((hit, 0))
-            } else if is_mouse_button_pressed(MouseButton::Right) {
-                last.filter(|&p| !player.overlaps(p))
-                    .map(|p| (p, PALETTE[slot]))
+            } else if input.right {
+                last.filter(|&p| !self.player.overlaps(p))
+                    .map(|p| (p, PALETTE[self.slot]))
             } else {
                 None
             };
             if let Some((p, state)) = change {
-                client.edit(p, state);
-                failed = client.flush(&mut store).is_err();
-                scene.changed(p);
-                scene.sync(client.world(), ChunkKey::of(player.base));
-                target = player.target(client.world());
+                self.client.edit(p, state);
+                self.failed = self.client.flush(&mut self.store).is_err();
+                self.scene.changed(p);
+                self.scene
+                    .sync(self.client.world(), ChunkKey::of(self.player.base));
+                target = self.player.target(self.client.world());
             }
         }
-        let eye = relative(player.base, scene.anchor) + player.sub;
-        scene.draw(eye, player.direction(), player.yaw, player.pitch);
-        if let Some((p, _)) = target {
-            draw_cube_wires(
-                relative(p, scene.anchor) + Vec3::splat(0.5),
-                Vec3::splat(1.007),
-                Color::from_hex(0x282834),
-            );
+
+        self.target = target.map(|(p, _)| relative(p, self.scene.anchor) + Vec3::splat(0.5));
+    }
+}
+impl Drop for Game {
+    fn drop(&mut self) {
+        if let Err(e) = self.client.flush(&mut self.store) {
+            eprintln!("Save failed: {e}");
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() {
+    if let Err(e) = graphics::launch(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+#[cfg(target_arch = "wasm32")]
+#[macroquad::main(window)]
+async fn main() {
+    gl_game().await
+}
+
+async fn gl_game() {
+    let mut game = Game::new(
+        #[cfg(not(target_arch = "wasm32"))]
+        graphics::Api::OpenGl,
+    );
+    let gl = Gl::new();
+    let mut mouse: Vec2 = mouse_position().into();
+    prevent_quit();
+    while !is_quit_requested() {
+        let now: Vec2 = mouse_position().into();
+        let input = Input {
+            down: get_keys_down(),
+            pressed: get_keys_pressed(),
+            delta: now - mouse,
+            left: is_mouse_button_pressed(MouseButton::Left),
+            right: is_mouse_button_pressed(MouseButton::Right),
+            wheel: mouse_wheel().1,
+        };
+        mouse = now;
+        let was_locked = game.locked;
+        game.update(&input, get_frame_time());
+        if game.locked != was_locked {
+            set_cursor_grab(game.locked);
+            show_mouse(!game.locked);
+        }
+        let p = &game.player;
+        gl.draw(&game.scene, game.eye(), p.direction(), p.yaw, p.pitch);
+        if let Some(pos) = game.target {
+            draw_cube_wires(pos, Vec3::splat(1.007), Color::from_hex(0x282834));
         }
         set_default_camera();
-        hud::draw(&player, slot, locked, help, failed);
+        hud::draw(
+            &mut hud::GlCanvas,
+            &game,
+            screen_width(),
+            screen_height(),
+            get_fps(),
+        );
         next_frame().await;
     }
 }

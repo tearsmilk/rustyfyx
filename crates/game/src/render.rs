@@ -177,12 +177,20 @@ fn mesh(world: &World, key: ChunkKey, anchor: Position) -> Vec<Mesh> {
 
 pub struct Scene {
     pub anchor: Position,
-    meshes: BTreeMap<ChunkKey, Vec<Mesh>>,
+    pub meshes: BTreeMap<ChunkKey, Batch>,
+    revision: u64,
+}
+pub struct Batch {
+    pub parts: Vec<Mesh>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub revision: u64,
+}
+pub struct Gl {
     sky: Material,
     land: Material,
 }
-impl Scene {
-    pub fn new(anchor: Position) -> Self {
+impl Gl {
+    pub fn new() -> Self {
         let material = |vertex, fragment, name, depth| {
             load_material(
                 ShaderSource::Glsl { vertex, fragment },
@@ -203,10 +211,46 @@ impl Scene {
             .expect("GL shader compilation")
         };
         Self {
+            sky: material(
+                SKY,
+                concat!(
+                    r#"#version 100
+precision highp float;
+varying highp vec2 screen;
+uniform vec4 Look;
+#define out_color gl_FragColor
+"#,
+                    include_str!("sky.frag")
+                ),
+                "Look",
+                false,
+            ),
+            land: material(
+                VERT,
+                concat!(
+                    r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+varying highp vec3 relative;
+varying lowp vec3 tint;
+varying highp vec4 info;
+uniform vec4 Eye;
+#define out_color gl_FragColor
+"#,
+                    include_str!("terrain.frag")
+                ),
+                "Eye",
+                true,
+            ),
+        }
+    }
+}
+impl Scene {
+    pub fn new(anchor: Position) -> Self {
+        Self {
             anchor,
             meshes: BTreeMap::new(),
-            sky: material(SKY, include_str!("sky.frag"), "Look", false),
-            land: material(VERT, include_str!("terrain.frag"), "Eye", true),
+            revision: 0,
         }
     }
     pub fn sync(&mut self, world: &World, center: ChunkKey) {
@@ -218,9 +262,13 @@ impl Scene {
         self.meshes.retain(|k, _| visible.contains(*k));
         for key in visible.keys() {
             if world.chunk(key).is_some() {
-                self.meshes
-                    .entry(key)
-                    .or_insert_with(|| mesh(world, key, self.anchor));
+                self.meshes.entry(key).or_insert_with(|| {
+                    self.revision += 1;
+                    Batch {
+                        parts: mesh(world, key, self.anchor),
+                        revision: self.revision,
+                    }
+                });
             }
         }
     }
@@ -236,7 +284,23 @@ impl Scene {
         self.meshes
             .retain(|k, _| (0..3).any(|i| !(lo[i]..=hi[i]).contains(&k.xyz()[i])));
     }
-    pub fn draw(&self, eye: Vec3, dir: Vec3, yaw: f32, pitch: f32) {
+    pub fn visible(
+        &self,
+        eye: Vec3,
+        dir: Vec3,
+        aspect: f32,
+    ) -> impl Iterator<Item = (ChunkKey, &Batch)> {
+        let frustum = crate::frustum::Frustum::new(dir, aspect);
+        self.meshes.iter().filter_map(move |(k, batch)| {
+            let min = relative(k.origin(), self.anchor) - eye;
+            let center = min + Vec3::splat(8.);
+            (center.length_squared() <= 70. * 70. && frustum.visible(min, min + Vec3::splat(16.)))
+                .then_some((*k, batch))
+        })
+    }
+}
+impl Gl {
+    pub fn draw(&self, scene: &Scene, eye: Vec3, dir: Vec3, yaw: f32, pitch: f32) {
         clear_background(SKYBLUE);
         let aspect = screen_width() / screen_height().max(1.);
         self.sky
@@ -256,21 +320,8 @@ impl Scene {
         self.land
             .set_uniform("Eye", eye.extend((get_time() % 3600.) as f32));
         gl_use_material(&self.land);
-        let right = dir.cross(Vec3::Y).normalize();
-        let up = right.cross(dir);
-        let dy = (FOV * 0.5).tan();
-        let dx = dy * aspect;
-        for (k, parts) in &self.meshes {
-            let d = relative(k.origin(), self.anchor) + Vec3::splat(8.) - eye;
-            let z = d.dot(dir);
-            if z < -14.
-                || d.length_squared() > 70. * 70.
-                || d.dot(right).abs() > z * dx + 14. * (1. + dx * dx).sqrt()
-                || d.dot(up).abs() > z * dy + 14. * (1. + dy * dy).sqrt()
-            {
-                continue;
-            }
-            for part in parts {
+        for (_, batch) in scene.visible(eye, dir, aspect) {
+            for part in &batch.parts {
                 draw_mesh(part);
             }
         }

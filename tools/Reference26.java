@@ -34,6 +34,21 @@ public class Reference26 {
             }
         }
         result("noise");
+        for (float aspect : new float[]{1f, 1.6f, 0.75f}) {
+            var projection = new org.joml.Matrix4f().perspective(1.12f, aspect, 0.035f, 130f);
+            var view = new org.joml.Matrix4f().lookAt(0,0,0,-0.41f,-0.23f,-0.92f,0,1,0);
+            var f = new net.minecraft.client.renderer.culling.Frustum(view, projection);
+            f.prepare(8.5, 11.25, 15.75);
+            for (int x = -160; x <= 160; x += 16) {
+                for (int y = -160; y <= 160; y += 16) {
+                    for (int z = -160; z <= 160; z += 16) {
+                        var box = new net.minecraft.world.phys.AABB(x,y,z,x+16,y+16,z+16);
+                        add(f.isVisible(box) ? 1 : 0);
+                    }
+                }
+            }
+        }
+        result("frustum");
         var height = LevelHeightAccessor.create(-64,384);
         for (int i = -4096; i <= 4096; i++) {
             var p = new BlockPos(i * 7919, i, 31 - i * 8191);

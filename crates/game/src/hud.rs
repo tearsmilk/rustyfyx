@@ -1,15 +1,45 @@
 use crate::{
-    player::Player,
+    Game,
     render::{swatch, tint},
     terrain::PALETTE,
 };
 use macroquad::prelude::*;
 
-fn icon(center: Vec2, r: f32, c: Color) {
+pub trait Canvas {
+    fn triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color);
+    fn text(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color);
+    fn width(&self, s: &str) -> f32;
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, col: Color) {
+        let a = vec2(x, y);
+        let b = vec2(x + w, y + h);
+        self.triangle(a, vec2(b.x, a.y), b, col);
+        self.triangle(a, b, vec2(a.x, b.y), col);
+    }
+    fn border(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, color: Color) {
+        self.rect(x, y, w, t, color);
+        self.rect(x, y + h - t, w, t, color);
+        self.rect(x, y + t, t, h - t - t, color);
+        self.rect(x + w - t, y + t, t, h - t - t, color);
+    }
+}
+pub struct GlCanvas;
+impl Canvas for GlCanvas {
+    fn triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color) {
+        draw_triangle(a, b, c, color);
+    }
+    fn text(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color) {
+        draw_text(s, x, y, size, color);
+    }
+    fn width(&self, s: &str) -> f32 {
+        measure_text(s, None, 18, 1.).width
+    }
+}
+
+fn icon(canvas: &mut impl Canvas, center: Vec2, r: f32, c: Color) {
     let pt = |x, y| center + vec2(x, y) * r;
-    let face = |[a, b, d, e]: [Vec2; 4], color| {
-        draw_triangle(a, b, d, color);
-        draw_triangle(a, d, e, color);
+    let mut face = |[a, b, d, e]: [Vec2; 4], color| {
+        canvas.triangle(a, b, d, color);
+        canvas.triangle(a, d, e, color);
     };
     let l = pt(-1., -0.46);
     let top = pt(0., -1.);
@@ -19,28 +49,84 @@ fn icon(center: Vec2, r: f32, c: Color) {
     face([l, m, pt(0., 1.1), pt(-1., 0.56)], tint(c, 0.85));
     face([m, right, pt(1., 0.56), pt(0., 1.1)], tint(c, 0.64));
 }
-pub fn draw(player: &Player, slot: usize, focus: bool, stats: bool, error: bool) {
-    let w = screen_width();
-    let h = screen_height();
+pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
+    let player = &game.player;
+    let (slot, focus, stats, error) = (game.slot, game.locked, game.help, game.failed);
     let ink = Color::new(0.04, 0.08, 0.13, 0.82);
     let gold = Color::from_hex(0xffde90);
     let cx = (w / 2.).round();
     let cy = (h / 2.).round();
+    if game.loading_error {
+        canvas.text(
+            "Could not load the world. Check the save data.",
+            25.,
+            50.,
+            18.,
+            RED,
+        );
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if game.graphics.open {
+        let settings = &game.graphics;
+        let x = cx - 196.;
+        let y = cy - 125.;
+        canvas.rect(0., 0., w, h, Color::new(0.02, 0.04, 0.08, 0.48));
+        canvas.rect(x, y, 392., 250., Color::new(0.045, 0.08, 0.13, 0.96));
+        canvas.text("Graphics API", x + 20., y + 31., 22., gold);
+        canvas.text(
+            &format!("Active: {}", settings.active.label()),
+            x + 216.,
+            y + 30.,
+            18.,
+            WHITE,
+        );
+        for (i, &api) in crate::graphics::Api::options().iter().enumerate() {
+            let top = y + 48. + i as f32 * 36.;
+            let selected = api == settings.selected;
+            if selected {
+                canvas.rect(x + 14., top, 364., 33., Color::new(0.95, 0.74, 0.36, 0.18));
+                canvas.border(x + 14., top, 364., 33., 1., gold);
+            }
+            canvas.text(
+                api.label(),
+                x + 28.,
+                top + 22.,
+                18.,
+                if selected { gold } else { WHITE },
+            );
+        }
+        canvas.text(
+            "Up / Down select    Enter save",
+            x + 20.,
+            y + 181.,
+            18.,
+            WHITE,
+        );
+        canvas.text(
+            "Esc close    Restart to apply",
+            x + 20.,
+            y + 204.,
+            18.,
+            WHITE,
+        );
+        canvas.text(settings.status, x + 20., y + 231., 18., gold);
+        return;
+    }
     for (width, col) in [(4., ink), (2., WHITE)] {
-        draw_rectangle(cx - 8., cy - width / 2., 16., width, col);
-        draw_rectangle(cx - width / 2., cy - 8., width, 16., col);
+        canvas.rect(cx - 8., cy - width / 2., 16., width, col);
+        canvas.rect(cx - width / 2., cy - 8., width, 16., col);
     }
     let size = (w / 8.).min(49.).floor();
     let left = cx - 3. * size;
     let bottom = h - 20. - size;
-    draw_rectangle(left - 4., bottom - 4., size * 6. + 8., size + 8., ink);
+    canvas.rect(left - 4., bottom - 4., size * 6. + 8., size + 8., ink);
     for (i, &id) in PALETTE.iter().enumerate() {
         let x = left + i as f32 * size;
         if i == slot {
-            draw_rectangle(x, bottom, size, size, Color::new(0.98, 0.82, 0.42, 0.20));
-            draw_rectangle_lines(x, bottom, size, size, 4., gold);
+            canvas.rect(x, bottom, size, size, Color::new(0.98, 0.82, 0.42, 0.20));
+            canvas.border(x, bottom, size, size, 2., gold);
         } else {
-            draw_rectangle(
+            canvas.rect(
                 x + 1.,
                 bottom + 1.,
                 size - 2.,
@@ -49,12 +135,13 @@ pub fn draw(player: &Player, slot: usize, focus: bool, stats: bool, error: bool)
             );
         }
         icon(
+            canvas,
             vec2(x + size * 0.53, bottom + size * 0.54),
             size * 0.265,
             swatch(id),
         );
-        draw_text(
-            (i + 1).to_string(),
+        canvas.text(
+            &(i + 1).to_string(),
             x + 4.,
             bottom + 14.,
             15.,
@@ -67,9 +154,9 @@ pub fn draw(player: &Player, slot: usize, focus: bool, stats: bool, error: bool)
         } else {
             "Click to look   /   WASD move   /   F fly   /   H help"
         };
-        let width = measure_text(msg, None, 18, 1.).width + 28.;
-        draw_rectangle(cx - width * 0.5, bottom - 45., width, 30., ink);
-        draw_text(
+        let width = canvas.width(msg) + 28.;
+        canvas.rect(cx - width * 0.5, bottom - 45., width, 30., ink);
+        canvas.text(
             msg,
             cx - width * 0.5 + 14.,
             bottom - 24.,
@@ -81,20 +168,19 @@ pub fn draw(player: &Player, slot: usize, focus: bool, stats: bool, error: bool)
         let [x, y, z] = player.base;
         let mode = if player.flying { "FLY" } else { "WALK" };
         let lines = [
-            format!("RUSTYFYX    {mode}    {} fps", get_fps()),
+            format!("RUSTYFYX    {mode}    {} fps", fps),
             format!("XYZ    {x}   {y}   {z}"),
             "WASD move    Shift fast    R home".into(),
             "F fly/walk    Space up/jump    Q down".into(),
             "LMB remove    RMB place    1-6 material".into(),
             "Esc release    H hide help".into(),
+            #[cfg(not(target_arch = "wasm32"))]
+            format!("F4 graphics    {}", game.graphics.active.label()),
         ];
-        let width = lines
-            .iter()
-            .map(|s| measure_text(s, None, 18, 1.).width)
-            .fold(0., f32::max);
-        draw_rectangle(14., 14., width + 28., 150., ink);
+        let width = lines.iter().map(|s| canvas.width(s)).fold(0., f32::max);
+        canvas.rect(14., 14., width + 28., 18. + lines.len() as f32 * 22., ink);
         for (i, s) in lines.iter().enumerate() {
-            draw_text(
+            canvas.text(
                 s,
                 28.,
                 39. + i as f32 * 22.,
