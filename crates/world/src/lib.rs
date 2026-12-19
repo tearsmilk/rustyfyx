@@ -1,97 +1,127 @@
-//! Sparse voxel storage and surface extraction, independent of the renderer.
+//! Native cubic world with a separate Java Edition compatibility layer.
+mod chunk;
+mod coords;
+pub mod java;
+pub mod ray;
+pub mod storage;
+mod view;
+pub mod wire;
+
+pub use chunk::Chunk;
+pub use coords::{ChunkKey, EDGE, LocalPos, Position, VOLUME, java_block};
 use std::collections::BTreeMap;
+pub use view::View;
 
-pub type Position = [i32; 3];
-pub type Quad = [[i64; 3]; 4];
+pub type Quad = [[i128; 3]; 4];
 
-const EDGE: i32 = 16;
-const ROWS: usize = (EDGE * EDGE) as usize;
-
-// Each row packs the sixteen X coordinates into a single word.
 #[derive(Default)]
 pub struct World {
-    chunks: BTreeMap<Position, Box<[u16; ROWS]>>,
-}
-
-fn address(p: Position) -> (Position, usize, u16) {
-    let chunk = p.map(|v| v.div_euclid(EDGE));
-    let [x, y, z] = p.map(|v| v.rem_euclid(EDGE));
-    (chunk, (y * EDGE + z) as usize, 1 << x)
+    chunks: BTreeMap<ChunkKey, Chunk>,
 }
 
 impl World {
+    /// Count of nonempty cubes, not vertical columns.
     pub fn chunk_count(&self) -> usize {
         self.chunks.len()
     }
-
-    pub fn solid(&self, p: Position) -> bool {
-        let (key, row, bit) = address(p);
-        self.chunks
-            .get(&key)
-            .is_some_and(|rows| rows[row] & bit != 0)
+    pub fn chunk(&self, key: ChunkKey) -> Option<&Chunk> {
+        self.chunks.get(&key)
     }
-
-    pub fn set(&mut self, p: Position, solid: bool) {
-        let (key, row, bit) = address(p);
-        if solid {
-            self.chunks
-                .entry(key)
-                .or_insert_with(|| Box::new([0; ROWS]))[row] |= bit;
-        } else if let Some(rows) = self.chunks.get_mut(&key) {
-            rows[row] &= !bit;
-            if rows.iter().all(|&bits| bits == 0) {
-                self.chunks.remove(&key);
-            }
+    pub fn unload(&mut self, key: ChunkKey) -> Option<Chunk> {
+        self.chunks.remove(&key)
+    }
+    /// Replaces only the cube with the corresponding XYZ address.
+    pub fn load(&mut self, chunk: Chunk) -> Option<Chunk> {
+        if chunk.occupied() == 0 {
+            return self.unload(chunk.key());
         }
+        self.chunks.insert(chunk.key(), chunk)
     }
-
-    /// Stable order across runs, regardless of insertion order.
+    pub fn state(&self, p: Position) -> u32 {
+        self.chunk(ChunkKey::of(p))
+            .map_or(0, |c| c.get(LocalPos::of(p)))
+    }
+    pub fn set_state(&mut self, p: Position, state: u32) -> u32 {
+        let key = ChunkKey::of(p);
+        let chunk = if state == 0 {
+            let Some(chunk) = self.chunks.get_mut(&key) else {
+                return 0;
+            };
+            chunk
+        } else {
+            self.chunks.entry(key).or_insert_with(|| Chunk::new(key))
+        };
+        let old = chunk.set(LocalPos::of(p), state);
+        if chunk.occupied() == 0 {
+            self.unload(key);
+        }
+        old
+    }
+    pub fn solid(&self, p: Position) -> bool {
+        self.state(p) != 0
+    }
+    pub fn set(&mut self, p: Position, solid: bool) {
+        self.set_state(p, u32::from(solid));
+    }
     pub fn voxels(&self) -> impl Iterator<Item = Position> + '_ {
-        self.chunks.iter().flat_map(|(&key, rows)| {
-            let [x, y, z] = key.map(|v| v * EDGE);
-            rows.iter().enumerate().flat_map(move |(row, &bits)| {
-                let mut remaining = bits;
-                std::iter::from_fn(move || {
-                    if remaining == 0 {
-                        return None;
-                    }
-                    let offset = remaining.trailing_zeros() as i32;
-                    remaining &= remaining - 1;
-                    Some([x + offset, y + row as i32 / EDGE, z + row as i32 % EDGE])
-                })
-            })
+        self.chunks.values().flat_map(Chunk::voxels)
+    }
+    /// Cast in coordinates relative to an integer anchor to preserve sub-block
+    /// precision even when the absolute world coordinate exceeds 2^53.
+    pub fn first_solid(&self, anchor: Position, from: [f64; 3], to: [f64; 3]) -> Option<Position> {
+        ray::traverse(from, to, |java::BlockPos([x, y, z])| {
+            let p = [
+                anchor[0].checked_add(i64::from(x))?,
+                anchor[1].checked_add(i64::from(y))?,
+                anchor[2].checked_add(i64::from(z))?,
+            ];
+            self.solid(p).then_some(p)
+        })
+    }
+    pub fn surface(&self) -> impl Iterator<Item = Quad> + '_ {
+        self.voxels().flat_map(|p| self.faces(p))
+    }
+    /// Check all six neighbors against the entire world, including adjacent cubes.
+    pub fn chunk_surface(&self, key: ChunkKey) -> impl Iterator<Item = Quad> + '_ {
+        self.chunk(key)
+            .into_iter()
+            .flat_map(Chunk::voxels)
+            .flat_map(|p| self.faces(p))
+    }
+    /// Chunk-local mesh for the GPU. Subtract the origin as integers before
+    /// any floating-point conversion, so adjacent corners remain distinct.
+    pub fn local_mesh(&self, key: ChunkKey) -> impl Iterator<Item = [[u8; 3]; 4]> + '_ {
+        let origin = key.origin().map(i128::from);
+        self.chunk_surface(key).map(move |quad| {
+            quad.map(|corner| std::array::from_fn(|i| (corner[i] - origin[i]) as u8))
         })
     }
 
-    /// Exposed unit faces, counterclockwise when viewed from outside.
-    /// Corners use i64 because the last voxel can end at i32::MAX + 1.
-    pub fn surface(&self) -> impl Iterator<Item = Quad> + '_ {
-        self.voxels().flat_map(move |p| {
-            (0..3).flat_map(move |axis| {
-                [-1, 1].into_iter().filter_map(move |sign| {
-                    let mut neighbor = p;
-                    if let Some(n) = p[axis].checked_add(sign) {
-                        neighbor[axis] = n;
-                        if self.solid(neighbor) {
-                            return None;
-                        }
+    fn faces(&self, p: Position) -> impl Iterator<Item = Quad> + '_ {
+        (0..3).flat_map(move |axis| {
+            [-1, 1].into_iter().filter_map(move |sign| {
+                let mut neighbor = p;
+                if let Some(n) = p[axis].checked_add(sign) {
+                    neighbor[axis] = n;
+                    if self.solid(neighbor) {
+                        return None;
                     }
-                    // Cyclic axes give u cross v = positive face normal.
-                    let mut u = (axis + 1) % 3;
-                    let mut v = (axis + 2) % 3;
-                    let mut origin = p.map(i64::from);
-                    if sign > 0 {
-                        origin[axis] += 1;
-                    } else {
-                        std::mem::swap(&mut u, &mut v);
-                    }
-                    Some([(0, 0), (1, 0), (1, 1), (0, 1)].map(|(a, b)| {
-                        let mut corner = origin;
-                        corner[u] += a;
-                        corner[v] += b;
-                        corner
-                    }))
-                })
+                }
+                // Cyclic axes give u cross v = positive face normal.
+                let mut u = (axis + 1) % 3;
+                let mut v = (axis + 2) % 3;
+                let mut origin = p.map(i128::from);
+                if sign > 0 {
+                    origin[axis] += 1;
+                } else {
+                    std::mem::swap(&mut u, &mut v);
+                }
+                Some([(0, 0), (1, 0), (1, 1), (0, 1)].map(|(a, b)| {
+                    let mut corner = origin;
+                    corner[u] += a;
+                    corner[v] += b;
+                    corner
+                }))
             })
         })
     }
@@ -153,12 +183,12 @@ mod tests {
     #[test]
     fn extreme_coordinates_do_not_wrap() {
         let mut w = World::default();
-        w.set([i32::MIN, 0, 0], true);
-        w.set([i32::MAX, 0, 0], true);
+        w.set([i64::MIN, 0, 0], true);
+        w.set([i64::MAX, 0, 0], true);
         assert_eq!(w.surface().count(), 12);
         assert_eq!(
             w.surface().flatten().map(|p| p[0]).max(),
-            Some(i64::from(i32::MAX) + 1)
+            Some(i128::from(i64::MAX) + 1)
         );
     }
 

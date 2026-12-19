@@ -4,8 +4,8 @@ use std::io::{self, BufWriter, Write};
 
 fn arch() -> World {
     let mut world = World::default();
-    for x in -12_i32..=12 {
-        for y in 0_i32..=17 {
+    for x in -12_i64..=12 {
+        for y in 0_i64..=17 {
             let r2 = x * x + (y - 7).max(0).pow(2);
             let foot = y < 2 && (6..=12).contains(&x.abs());
             let cap = y >= 13 && x.abs() <= 1;
