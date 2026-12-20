@@ -3,7 +3,7 @@ use macroquad::prelude::{KeyCode as Key, vec2};
 use std::{sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
-    dpi::PhysicalSize,
+    dpi::{LogicalSize, PhysicalSize},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode as K, PhysicalKey},
@@ -41,6 +41,7 @@ fn key(k: K) -> Option<Key> {
         K::ArrowUp => Key::Up,
         K::ArrowDown => Key::Down,
         K::Escape => Key::Escape,
+        K::F1 => Key::F1,
         K::F4 => Key::F4,
         K::Enter => Key::Enter,
         K::Digit1 => Key::Key1,
@@ -70,12 +71,18 @@ struct Client {
 
 impl Client {
     fn new(events: &ActiveEventLoop, api: Api) -> Result<Self, String> {
+        // A 1152-pixel window is only 576 points across on a Retina screen.
+        let initial_size = if cfg!(target_os = "macos") {
+            winit::dpi::Size::Logical(LogicalSize::new(960., 600.))
+        } else {
+            winit::dpi::Size::Physical(PhysicalSize::new(1152, 720))
+        };
         let window = Arc::new(
             events
                 .create_window(
                     Window::default_attributes()
                         .with_title(format!("Rustyfyx  /  Blossom Valley  /  {}", api.label()))
-                        .with_inner_size(PhysicalSize::new(1152, 720))
+                        .with_inner_size(initial_size)
                         .with_visible(false),
                 )
                 .map_err(|e| e.to_string())?,

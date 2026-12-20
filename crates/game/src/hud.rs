@@ -1,15 +1,40 @@
 use crate::{
     Game,
     render::{swatch, tint},
-    terrain::PALETTE,
+    terrain::*,
 };
+use font8x8::UnicodeFonts;
 use macroquad::prelude::*;
 
 pub trait Canvas {
     fn triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color);
     fn tile(&mut self, points: [Vec2; 4], uv: [Vec2; 4], light: f32);
-    fn text(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color);
-    fn width(&self, s: &str) -> f32;
+    fn width(&self, s: &str) -> f32 {
+        s.len() as f32 * 10.
+    }
+    fn text(&mut self, s: &str, x: f32, y: f32, size: f32, col: Color) {
+        let scale = size / 14.;
+        for (i, c) in s.chars().enumerate() {
+            let Some(glyph) = font8x8::BASIC_FONTS.get(c) else {
+                continue;
+            };
+            for (row, bits) in glyph.into_iter().enumerate() {
+                for bit in 0..8 {
+                    if bits & (1 << bit) != 0 {
+                        let left = x + i as f32 * size * 10. / 18. + bit as f32 * scale;
+                        let top = y + (row as f32 - 8.) * scale;
+                        self.rect(
+                            left.round(),
+                            top.round(),
+                            (left + scale).round() - left.round(),
+                            (top + scale).round() - top.round(),
+                            col,
+                        );
+                    }
+                }
+            }
+        }
+    }
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, col: Color) {
         let a = vec2(x, y);
         let b = vec2(x + w, y + h);
@@ -43,26 +68,90 @@ impl Canvas for GlCanvas<'_> {
     fn triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color) {
         draw_triangle(a, b, c, color);
     }
-    fn text(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color) {
-        draw_text(s, x, y, size, color);
-    }
-    fn width(&self, s: &str) -> f32 {
-        measure_text(s, None, 18, 1.).width
+}
+
+fn sprite(canvas: &mut impl Canvas, [x, y, w, h]: [u32; 4], pos: Vec2, scale: f32) {
+    let offsets = [
+        Vec2::ZERO,
+        vec2(0., h as f32),
+        vec2(w as f32, h as f32),
+        vec2(w as f32, 0.),
+    ];
+    canvas.tile(
+        offsets.map(|v| pos + v * scale),
+        offsets.map(|v| (vec2(x as f32, y as f32) + v) / 512.),
+        1.,
+    );
+}
+
+fn name(id: u32) -> &'static str {
+    match id {
+        GRASS => "Grass Block",
+        STONE => "Stone",
+        WOOD => "Oak Log",
+        BLOOM => "Cherry Leaves",
+        LEAF => "Oak Leaves",
+        SAND => "Sand",
+        SLAB => "Oak Slab",
+        PLANKS => "Oak Planks",
+        TABLE => "Crafting Table",
+        GLOWSTONE => "Glowstone",
+        _ => "Block",
     }
 }
 
-fn icon(canvas: &mut impl Canvas, center: Vec2, r: f32, id: u32, game: &Game) {
-    let shift = if id == crate::terrain::SLAB { 0.25 } else { 0. };
+// One model and one set of UV coordinates for the hotbar and first-person view.
+// The hand uses a different view angle, plus the 26.3 square-root swing phase.
+fn item(canvas: &mut impl Canvas, game: &Game, id: u32, center: Vec2, size: f32, held: bool) {
+    let shift = if id == SLAB { 0.25 } else { 0. };
+    let t = 1. - game.swing;
+    let phase = std::f32::consts::PI * t.sqrt();
+    let swing = phase.sin();
+    let (yaw, pitch, roll) = if held {
+        (
+            0.57 + 0.42 * swing,
+            0.36 + 0.27 * swing,
+            -0.05 - 0.31 * swing,
+        )
+    } else {
+        (std::f32::consts::FRAC_PI_4, 0.52, 0.)
+    };
+    let rotation =
+        Quat::from_rotation_z(roll) * Quat::from_rotation_x(-pitch) * Quat::from_rotation_y(yaw);
+    let mut origin = center;
+    let mut scale = size;
+    let mut brightness = 1.;
+    if held {
+        origin += size
+            * vec2(
+                -0.4 * swing + 0.045 * game.bob * game.stride.sin(),
+                -0.2 * (phase * 2.).sin()
+                    + 0.03 * game.bob * (2. * game.stride).cos()
+                    + 0.45 * (game.highlight - 1.36).max(0.),
+            );
+        scale *= 1. - 0.2 * (std::f32::consts::PI * t).sin();
+        if id != GLOWSTONE {
+            let [sky, block] = game
+                .scene
+                .light
+                .as_ref()
+                .map_or([15, 0], |l| l.sample(game.player.base));
+            brightness =
+                0.25 + 0.75 * (sky as f32 * (0.2 + 0.8 * game.scene.day)).max(block as f32) / 15.;
+        }
+    }
+    let project = |p: Vec3| {
+        let v = rotation * (p - vec3(0.5, 0.5 - shift, 0.5));
+        origin + vec2(v.x, -v.y) * scale
+    };
     for face in game.scene.models.faces(id, [0; 3]) {
         let light = match face.normal {
-            IVec3::Y => 1.12,
-            IVec3::NEG_Z => 0.85,
-            IVec3::X => 0.64,
+            IVec3::Y => 1.,
+            IVec3::NEG_Z => 0.86,
+            IVec3::X => 0.67,
             _ => continue,
-        };
-        let points = face
-            .points
-            .map(|p| center + vec2(p.x + p.z - 1., (p.x - p.z) * 0.53 + 0.54 - p.y - shift) * r);
+        } * brightness;
+        let points = face.points.map(project);
         let [a, b, c, d] = points;
         let color = tint(swatch(id), light);
         canvas.triangle(a, b, c, color);
@@ -71,9 +160,19 @@ fn icon(canvas: &mut impl Canvas, center: Vec2, r: f32, id: u32, game: &Game) {
         let uv = face
             .uv
             .map(|p| (cell + p * 0.998 + Vec2::splat(0.001)) / 8.);
-        canvas.tile(points, uv, light.min(1.));
+        canvas.tile(points, uv, light);
     }
 }
+
+fn ui_scale(w: f32, h: f32) -> f32 {
+    (w / 320.)
+        .min(h / 240.)
+        .floor()
+        .max(1.)
+        .min(w / 186.)
+        .min(h / 64.)
+}
+
 pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
     let player = &game.player;
     let (slot, focus, stats, error) = (game.slot, game.locked, game.help, game.failed);
@@ -137,60 +236,67 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
         canvas.text(settings.status, x + 20., y + 231., 18., gold);
         return;
     }
-    for (width, col) in [(4., ink), (2., WHITE)] {
-        canvas.rect(cx - 8., cy - width / 2., 16., width, col);
-        canvas.rect(cx - width / 2., cy - 8., width, 16., col);
+    if game.hide_ui && !error {
+        return;
     }
-    let size = (w / (PALETTE.len() + 1) as f32).min(49.).floor();
-    let bar = size * PALETTE.len() as f32;
-    let left = cx - bar * 0.5;
-    let bottom = h - 20. - size;
-    canvas.rect(left - 4., bottom - 4., bar + 8., size + 8., ink);
+    let sc = ui_scale(w, h);
+    let left = cx - 91. * sc;
+    let bottom = h - 22. * sc;
+    let hand_size = (h * 0.34).min(w * 0.235);
+    item(
+        canvas,
+        game,
+        game.item(slot),
+        vec2(w - hand_size * 0.53, h - hand_size * 0.30),
+        hand_size,
+        true,
+    );
+    sprite(
+        canvas,
+        crate::assets::AIM,
+        vec2(cx - 7.5 * sc, cy - 7.5 * sc).round(),
+        sc,
+    );
+    sprite(canvas, crate::assets::BAR, vec2(left, bottom), sc);
+    sprite(
+        canvas,
+        crate::assets::SELECT,
+        vec2(left + (slot as f32 * 20. - 1.) * sc, bottom - sc),
+        sc,
+    );
     for i in 0..PALETTE.len() {
-        let id = game.item(i);
-        let x = left + i as f32 * size;
-        if i == slot {
-            canvas.rect(x, bottom, size, size, Color::new(0.98, 0.82, 0.42, 0.20));
-            canvas.border(x, bottom, size, size, 2., gold);
-        } else {
-            canvas.rect(
-                x + 1.,
-                bottom + 1.,
-                size - 2.,
-                size - 2.,
-                Color::new(0.84, 0.93, 1., 0.075),
-            );
-        }
-        icon(
-            canvas,
-            vec2(x + size * 0.53, bottom + size * 0.54),
-            size * 0.265,
-            id,
-            game,
-        );
-        canvas.text(
-            &(i + 1).to_string(),
-            x + 4.,
-            bottom + 14.,
-            15.,
-            if i == slot { gold } else { WHITE },
-        );
+        let center = vec2(left + (11. + 20. * i as f32) * sc, bottom + 11. * sc);
+        item(canvas, game, game.item(i), center, 10. * sc, false);
     }
-    if !focus || error {
-        let msg = if error {
-            "Save failed  /  check storage"
+    if error || (!focus && !stats) || game.highlight > 0. {
+        let (msg, alpha) = if error {
+            ("Save failed  /  check storage", 1.)
+        } else if !focus {
+            ("Click to play   /   H help", 1.)
         } else {
-            "Click to look / WASD / G glowstone / N night / H help"
+            (name(game.item(slot)), (game.highlight * 2.).min(1.))
         };
-        let width = canvas.width(msg) + 28.;
-        canvas.rect(cx - width * 0.5, bottom - 45., width, 30., ink);
+        let font = (sc * 10.).clamp(14., 42.).min(w / (msg.len() as f32 * 0.6));
+        let width = canvas.width(msg) * font / 18.;
+        let x = (cx - width * 0.5).round();
+        let y = bottom - 9. * sc;
+        let mut fg = if error { RED } else { WHITE };
+        fg.a = alpha;
+        canvas.rect(
+            x - 4. * sc,
+            y - font * 0.75,
+            width + 8. * sc,
+            font,
+            Color::new(0., 0., 0., 0.46 * alpha),
+        );
         canvas.text(
             msg,
-            cx - width * 0.5 + 14.,
-            bottom - 24.,
-            18.,
-            if error { RED } else { WHITE },
+            x + sc,
+            y + sc,
+            font,
+            Color::new(0., 0., 0., 0.8 * alpha),
         );
+        canvas.text(msg, x, y, font, fg);
     }
     if stats {
         let [x, y, z] = player.base;
@@ -209,7 +315,7 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
             "WASD move    Shift fast    R home".into(),
             "F fly/walk    Space up/jump    Q down".into(),
             "LMB remove    RMB place    1-9 material".into(),
-            "Esc release    H hide help".into(),
+            "Esc release    H help    F1 HUD".into(),
             #[cfg(not(target_arch = "wasm32"))]
             format!("F4 graphics    {}", game.graphics.active.label()),
         ];
@@ -223,6 +329,29 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
                 18.,
                 if i == 0 { gold } else { WHITE },
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scale_fits_macbook_windows_and_small_viewports() {
+        for (w, h, expected) in [
+            (960., 600., 2.),
+            (1920., 1200., 5.),
+            (1152., 720., 3.),
+            (320., 240., 1.),
+        ] {
+            assert_eq!(ui_scale(w, h), expected);
+        }
+        assert!(184. * ui_scale(160., 90.) <= 160.);
+    }
+    #[test]
+    fn all_selectable_items_have_labels() {
+        for id in PALETTE.into_iter().chain([GLOWSTONE]) {
+            assert_ne!(name(id), "Block");
         }
     }
 }

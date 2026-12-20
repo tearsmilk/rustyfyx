@@ -63,6 +63,11 @@ struct Game {
     slot: usize,
     lamp: bool,
     night: bool,
+    hide_ui: bool,
+    swing: f32,
+    highlight: f32,
+    stride: f32,
+    bob: f32,
     failed: bool,
     loading_error: bool,
     previous: Option<ChunkKey>,
@@ -86,6 +91,11 @@ impl Game {
             slot: 0,
             lamp: false,
             night: false,
+            hide_ui: false,
+            swing: 0.,
+            highlight: 0.,
+            stride: 0.,
+            bob: 0.,
             failed: false,
             loading_error: false,
             previous: None,
@@ -111,6 +121,12 @@ impl Game {
         if self.graphics.handle(input) {
             self.locked = false;
             return;
+        }
+        let before = self.item(self.slot);
+        self.swing = (self.swing - dt / 0.30).max(0.);
+        self.highlight = (self.highlight - dt).max(0.);
+        if input.key(KeyCode::F1) {
+            self.hide_ui = !self.hide_ui;
         }
         let click = input.left;
         let edit = self.locked;
@@ -167,6 +183,23 @@ impl Game {
             self.slot = (self.slot as i32 - wheel.signum() as i32).rem_euclid(PALETTE.len() as i32)
                 as usize;
         }
+        if self.item(self.slot) != before {
+            self.highlight = 1.6;
+        }
+        let moving = self.locked
+            && [KeyCode::W, KeyCode::S, KeyCode::A, KeyCode::D]
+                .into_iter()
+                .any(|key| input.down.contains(&key));
+        let amplitude = if moving {
+            if self.player.flying { 0.35 } else { 1. }
+        } else {
+            0.
+        };
+        self.bob += (amplitude - self.bob) * (dt * 10.).min(1.);
+        self.stride = (self.stride + dt * 9.) % std::f32::consts::TAU;
+        if edit && self.locked && click {
+            self.swing = 1.;
+        }
         let mut step = self.player;
         if self.previous.is_some() && !self.spawning {
             let movement = vec3(
@@ -218,6 +251,7 @@ impl Game {
                 None
             };
             if let Some((p, state)) = change {
+                self.swing = 1.;
                 self.client.edit(p, state);
                 self.failed = self.client.flush(&mut self.store).is_err();
                 self.scene.changed(p, state);
@@ -242,8 +276,35 @@ impl Drop for Game {
     }
 }
 
+// A Finder launch can start at /. Keep mutable data out of the signed bundle.
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_directory() -> std::io::Result<()> {
+    use std::{env, fs, path::PathBuf};
+    let dir = env::var_os("RUSTYFYX_GAME_DIR").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let dir = if dir.is_none()
+        && env::current_exe()?
+            .parent()
+            .is_some_and(|p| p.ends_with("Contents/MacOS"))
+    {
+        let home = env::var_os("HOME").ok_or_else(|| std::io::Error::other("Missing HOME"))?;
+        Some(PathBuf::from(home).join("Library/Application Support/Rustyfyx"))
+    } else {
+        dir
+    };
+    if let Some(dir) = dir {
+        fs::create_dir_all(&dir)?;
+        env::set_current_dir(dir)?;
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
+    if let Err(e) = prepare_directory() {
+        eprintln!("Cannot open the game directory: {e}");
+        std::process::exit(1);
+    }
     if let Err(e) = graphics::launch(&std::env::args().skip(1).collect::<Vec<_>>()) {
         eprintln!("{e}");
         std::process::exit(1);
@@ -285,7 +346,7 @@ async fn gl_game() {
         }
         let p = &game.player;
         gl.draw(&game.scene, game.eye(), p.direction(), p.yaw, p.pitch);
-        if let Some(pos) = game.target {
+        if let Some(pos) = game.target.filter(|_| !game.hide_ui) {
             draw_cube_wires(
                 pos.truncate(),
                 vec3(1.007, pos.w + 0.007, 1.007),

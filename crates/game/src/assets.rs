@@ -1,15 +1,23 @@
 //! Optional client resources. Read members directly and never unpack or run a JAR.
+mod pixels;
+const TILE: u32 = 64;
+const GRID: u32 = 8;
+// Slots 29..31 double as a 192x64 strip for HUD sprites.
+pub const BAR: [u32; 4] = [320, 192, 182, 22];
+pub const SELECT: [u32; 4] = [320, 216, 24, 23];
+pub const AIM: [u32; 4] = [346, 216, 15, 15];
+
 pub struct Atlas {
     pub models: crate::models::Models,
     pub side: u16,
     pub rgba: Vec<u8>,
 }
 impl Atlas {
-    pub fn empty() -> Self {
+    pub fn builtin() -> Self {
         Self {
             models: Default::default(),
-            side: 1,
-            rgba: vec![0; 4],
+            side: (GRID * TILE) as u16,
+            rgba: pixels::atlas().into_raw(),
         }
     }
     pub fn load() -> Self {
@@ -19,7 +27,7 @@ impl Atlas {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Self::empty()
+            Self::builtin()
         }
     }
 }
@@ -27,7 +35,7 @@ impl Atlas {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     mod bake;
-    use super::Atlas;
+    use super::{AIM, Atlas, BAR, GRID, SELECT, TILE};
     use image::{
         RgbaImage,
         imageops::{self, FilterType},
@@ -42,20 +50,41 @@ mod native {
     };
     use zip::ZipArchive;
 
-    const TILE: u32 = 64;
-    const GRID: u32 = 8;
     const WHITE: [u8; 3] = [255; 3];
     const MAX_ENTRY: u64 = 4 * 1024 * 1024;
     type Pack<R> = Vec<ZipArchive<R>>;
 
+    fn local_paths(
+        cwd: &std::path::Path,
+        executable_dir: Option<&std::path::Path>,
+    ) -> Vec<PathBuf> {
+        let resources = executable_dir
+            .filter(|p| p.ends_with("Contents/MacOS"))
+            .and_then(|p| p.parent())
+            .map(|p| p.join("Resources"));
+        ["client.jar", "resourcepack.zip"]
+            .into_iter()
+            .filter_map(|name| {
+                std::iter::once(cwd)
+                    .chain(executable_dir)
+                    .chain(resources.as_deref())
+                    .map(|p| p.join(name))
+                    .find(|p| p.is_file())
+            })
+            .collect()
+    }
+
     pub fn load() -> Atlas {
         let paths: Vec<PathBuf> = match env::var_os("RUSTYFYX_RESOURCES") {
             Some(paths) => env::split_paths(&paths).collect(),
-            None => ["client.jar", "resourcepack.zip"]
-                .map(PathBuf::from)
-                .into_iter()
-                .filter(|p| p.exists())
-                .collect(),
+            None => {
+                let executable = env::current_exe().ok();
+                let cwd = env::current_dir().unwrap_or_default();
+                local_paths(
+                    &cwd,
+                    executable.as_deref().and_then(std::path::Path::parent),
+                )
+            }
         };
         let mut packs = Vec::new();
         for path in paths {
@@ -69,7 +98,7 @@ mod native {
             }
         }
         if packs.is_empty() {
-            return Atlas::empty();
+            return Atlas::builtin();
         }
         build(&mut packs)
     }
@@ -90,19 +119,32 @@ mod native {
     }
 
     fn png<R: Read + Seek>(packs: &mut Pack<R>, name: &str) -> Option<RgbaImage> {
+        read_png(packs, name, None)
+    }
+
+    fn read_png<R: Read + Seek>(
+        packs: &mut Pack<R>,
+        name: &str,
+        sprite: Option<[u32; 2]>,
+    ) -> Option<RgbaImage> {
         let path = resource(name, "textures", "png");
         packs.iter_mut().rev().find_map(|pack| {
             let bytes = entry(pack, &path)?;
             let mut reader =
                 image::io::Reader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
             let mut limits = image::io::Limits::default();
-            limits.max_image_width = Some(512);
+            limits.max_image_width = Some(if sprite.is_some() { 2048 } else { 512 });
             limits.max_image_height = Some(16384);
             limits.max_alloc = Some(48 * 1024 * 1024);
             reader.limits(limits);
             let im = reader.decode().ok()?.to_rgba8();
             let w = im.width();
-            (w > 0 && im.height() >= w && im.height() % w == 0).then_some(im)
+            let h = im.height();
+            let valid = match sprite {
+                Some([width, height]) => w * height == h * width,
+                None => h >= w && h % w == 0,
+            };
+            valid.then_some(im)
         })
     }
 
@@ -196,7 +238,7 @@ mod native {
     }
 
     fn build<R: Read + Seek>(packs: &mut Pack<R>) -> Atlas {
-        let mut atlas = RgbaImage::new(GRID * TILE, GRID * TILE);
+        let mut atlas = super::pixels::atlas();
         let grass = biome(packs, "colormap/grass", [145, 189, 89]);
         let leaves = biome(packs, "colormap/foliage", [119, 171, 47]);
         let mut slots = HashMap::new();
@@ -261,9 +303,19 @@ mod native {
         }
         eprintln!("Loaded {loaded}/17 block texture slots");
         let models = bake::load(packs, &mut atlas, slots);
-        if loaded == 0 && atlas.as_raw().iter().all(|&b| b == 0) {
-            return Atlas::empty();
+        let mut sprites = 0;
+        for (name, [x, y, w, h]) in [
+            ("hotbar", BAR),
+            ("hotbar_selection", SELECT),
+            ("crosshair", AIM),
+        ] {
+            if let Some(im) = read_png(packs, &format!("gui/sprites/hud/{name}"), Some([w, h])) {
+                let sized = imageops::resize(&im, w, h, FilterType::Nearest);
+                imageops::replace(&mut atlas, &sized, x.into(), y.into());
+                sprites += 1;
+            }
         }
+        eprintln!("Loaded {sprites}/3 HUD sprites");
         Atlas {
             models,
             side: atlas.width() as u16,
@@ -292,6 +344,56 @@ mod native {
             data.into_inner()
         }
         #[test]
+        fn rectangular_hud_sprites_replace_only_their_own_region() {
+            let mut data = Cursor::new(Vec::new());
+            RgbaImage::from_pixel(364, 44, image::Rgba([22, 91, 117, 127]))
+                .write_to(&mut data, image::ImageFormat::Png)
+                .unwrap();
+            let bar = "assets/minecraft/textures/gui/sprites/hud/hotbar.png";
+            let wrong_shape = pack(&[(bar, &pixel(42))]);
+            let atlas = build(&mut vec![pack(&[(bar, data.get_ref())]), wrong_shape]);
+            let original = Atlas::builtin();
+            let at = |x: u32, y: u32| ((y * GRID * TILE + x) * 4) as usize;
+            for x in [BAR[0], BAR[0] + BAR[2] - 1] {
+                let i = at(x, BAR[1]);
+                assert_eq!(&atlas.rgba[i..i + 4], &[22, 91, 117, 127]);
+            }
+            let start = at(SELECT[0], SELECT[1]);
+            assert!(atlas.rgba[start..] == original.rgba[start..]);
+        }
+
+        #[test]
+        fn launcher_and_app_bundle_lookup_respects_user_overrides() {
+            use std::fs;
+            let root = env::temp_dir().join(format!("rustyfyx-resources-{}", std::process::id()));
+            let app = root.join("Rustyfyx.app/Contents");
+            let bin = app.join("MacOS");
+            let res = app.join("Resources");
+            let game = root.join("Application Support/Rustyfyx");
+            fs::create_dir(&root).unwrap();
+            for dir in [&bin, &res, &game] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            for path in [
+                res.join("client.jar"),
+                bin.join("resourcepack.zip"),
+                res.join("resourcepack.zip"),
+            ] {
+                fs::write(path, []).unwrap();
+            }
+            assert_eq!(
+                local_paths(&game, Some(&bin)),
+                [res.join("client.jar"), bin.join("resourcepack.zip")]
+            );
+            fs::write(game.join("client.jar"), []).unwrap();
+            assert_eq!(
+                local_paths(&game, Some(&bin)),
+                [game.join("client.jar"), bin.join("resourcepack.zip")]
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
         fn colormap_uses_java_float_temperature() {
             assert_eq!(climate(0.8, 0.4), (50, 173));
         }
@@ -316,7 +418,7 @@ mod native {
             ]);
             let start = 4 * TILE as usize;
             assert_eq!(&atlas.rgba[start..start + 4], &[88, 15, 27, 255]);
-            assert_eq!(&atlas.rgba[..4], &[0; 4]);
+            assert_eq!(&atlas.rgba[..4], &Atlas::builtin().rgba[..4]);
         }
         #[test]
         fn missing_textures_and_cycles_are_safe() {
@@ -329,7 +431,7 @@ mod native {
                 "assets/minecraft/models/block/stone.json",
                 br#"{"parent":"block/stone"}"#,
             )])];
-            assert_eq!(build(&mut packs).side, 1);
+            assert!(build(&mut packs).rgba == Atlas::builtin().rgba);
         }
 
         #[test]

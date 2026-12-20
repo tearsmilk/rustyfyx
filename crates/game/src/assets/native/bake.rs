@@ -67,7 +67,7 @@ impl<R: Read + Seek> Baker<'_, R> {
         if let Some(&slot) = self.slots.get(&path) {
             return Some(slot);
         }
-        if self.next >= 32 {
+        if self.next >= BAR[1] / TILE * GRID + BAR[0] / TILE {
             return None;
         }
         let pixels = tile(&png(self.packs, tex)?, 0, WHITE);

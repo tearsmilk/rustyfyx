@@ -5,7 +5,6 @@ use crate::{
     hud::{self, Canvas},
     render::FOV,
 };
-use font8x8::UnicodeFonts;
 use macroquad::prelude::{Color, Mat4, Mesh, Vec2, Vec3};
 use std::{collections::HashMap, sync::Arc};
 use wgpu::{
@@ -285,32 +284,6 @@ impl Canvas for Overlay {
         self.0
             .extend([a, b, c].map(|p| [p.x, p.y, col.r, col.g, col.b, col.a, -1., -1.]));
     }
-    fn width(&self, s: &str) -> f32 {
-        s.len() as f32 * 10.
-    }
-    fn text(&mut self, s: &str, x: f32, y: f32, size: f32, col: Color) {
-        let scale = size / 14.;
-        for (i, c) in s.chars().enumerate() {
-            let Some(glyph) = font8x8::BASIC_FONTS.get(c) else {
-                continue;
-            };
-            for (row, bits) in glyph.into_iter().enumerate() {
-                for bit in 0..8 {
-                    if bits & (1 << bit) != 0 {
-                        let left = x + i as f32 * size * 10. / 18. + bit as f32 * scale;
-                        let top = y + (row as f32 - 8.) * scale;
-                        self.rect(
-                            left.round(),
-                            top.round(),
-                            (left + scale).round() - left.round(),
-                            (top + scale).round() - top.round(),
-                            col,
-                        );
-                    }
-                }
-            }
-        }
-    }
 }
 
 pub struct Gpu {
@@ -510,7 +483,7 @@ impl Gpu {
                     pass.draw_indexed(0..part.count, 0, 0..1);
                 }
             }
-            if game.target.is_some() {
+            if game.target.is_some() && !game.hide_ui {
                 pass.set_pipeline(&pipes.selection);
                 pass.draw(0..24, 0..1);
             }
@@ -540,7 +513,7 @@ mod tests {
             &device,
             &queue,
             w::TextureFormat::Bgra8Unorm,
-            &crate::assets::Atlas::empty(),
+            &crate::assets::Atlas::builtin(),
         );
     }
 
