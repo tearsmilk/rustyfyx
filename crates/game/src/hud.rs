@@ -146,7 +146,8 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
     let left = cx - bar * 0.5;
     let bottom = h - 20. - size;
     canvas.rect(left - 4., bottom - 4., bar + 8., size + 8., ink);
-    for (i, &id) in PALETTE.iter().enumerate() {
+    for i in 0..PALETTE.len() {
+        let id = game.item(i);
         let x = left + i as f32 * size;
         if i == slot {
             canvas.rect(x, bottom, size, size, Color::new(0.98, 0.82, 0.42, 0.20));
@@ -179,7 +180,7 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
         let msg = if error {
             "Save failed  /  check storage"
         } else {
-            "Click to look   /   WASD move   /   F fly   /   H help"
+            "Click to look / WASD / G glowstone / N night / H help"
         };
         let width = canvas.width(msg) + 28.;
         canvas.rect(cx - width * 0.5, bottom - 45., width, 30., ink);
@@ -194,9 +195,17 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
     if stats {
         let [x, y, z] = player.base;
         let mode = if player.flying { "FLY" } else { "WALK" };
+        let [sky, block] = game
+            .scene
+            .light
+            .as_ref()
+            .map_or([0, 0], |l| l.sample(player.base));
+        let phase = if game.night { "Night" } else { "Day" };
         let lines = [
             format!("RUSTYFYX    {mode}    {} fps", fps),
             format!("XYZ    {x}   {y}   {z}"),
+            format!("Sky {sky}    Block {block}    {phase}"),
+            "N day/night    G glowstone".into(),
             "WASD move    Shift fast    R home".into(),
             "F fly/walk    Space up/jump    Q down".into(),
             "LMB remove    RMB place    1-9 material".into(),

@@ -19,6 +19,7 @@ layout(set=0,binding=0,std140) uniform Frame {
     mat4 clip; vec4 Eye; vec4 Look; vec4 target; vec4 viewport;
 };
 layout(location=0) out vec4 out_color;
+#define Daylight viewport.z
 ";
 const SKY: &str = concat!(
     "layout(location=0) centroid in vec2 screen;\n",
@@ -27,7 +28,7 @@ const SKY: &str = concat!(
 const LAND: &str = concat!(
     "layout(location=0) centroid in vec2 uv;
 layout(location=1) centroid in vec3 relative;
-layout(location=2) centroid in vec3 tint;
+layout(location=2) centroid in vec4 tint;
 layout(location=3) centroid in vec4 info;
 layout(set=0,binding=1) uniform texture2D BlockAtlas;
 layout(set=0,binding=2) uniform sampler BlockFilter;
@@ -204,9 +205,9 @@ impl Pipelines {
             })
         };
         let terrain_layout = w::VertexBufferLayout {
-            array_stride: 48,
+            array_stride: 52,
             step_mode: w::VertexStepMode::Vertex,
-            attributes: &w::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32x3,3=>Float32x4],
+            attributes: &w::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32x4,3=>Float32x4],
         };
         let ui_layout = w::VertexBufferLayout {
             array_stride: 32,
@@ -238,11 +239,11 @@ struct Geometry {
 }
 impl Geometry {
     fn upload(device: &w::Device, mesh: &Mesh) -> Self {
-        let mut data = Vec::with_capacity(mesh.vertices.len() * 12);
+        let mut data = Vec::with_capacity(mesh.vertices.len() * 13);
         for v in &mesh.vertices {
             data.extend(v.position.to_array());
             data.extend(v.uv.to_array());
-            data.extend(v.color[..3].iter().map(|&c| f32::from(c) / 255.));
+            data.extend(v.color.iter().map(|&c| f32::from(c) / 255.));
             data.extend(v.normal.to_array());
         }
         let vertices = device.create_buffer_init(&BufferInitDescriptor {
@@ -446,6 +447,7 @@ impl Gpu {
         frame[20..24].copy_from_slice(&[p.yaw, p.pitch, aspect, (FOV * 0.5).tan()]);
         frame[24..28].copy_from_slice(&game.target.unwrap_or_default().to_array());
         frame[28..30].copy_from_slice(&[width, height]);
+        frame[30] = game.scene.day;
         let pipes = &self.passes;
         self.queue
             .write_buffer(&pipes.frame, 0, bytemuck::cast_slice(&frame));

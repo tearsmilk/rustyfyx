@@ -129,7 +129,7 @@ impl Variants {
     }
 }
 
-pub struct Models(pub [Variants; LOG_Z as usize + 1]);
+pub struct Models(pub [Variants; GLOWSTONE as usize + 1]);
 impl Default for Models {
     fn default() -> Self {
         Self(std::array::from_fn(|i| Variants {

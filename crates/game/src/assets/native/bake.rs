@@ -22,6 +22,7 @@ const STATES: &[(u32, &str, &str)] = &[
     (SLAB_DOUBLE, "oak_slab", "type=double"),
     (PLANKS, "oak_planks", ""),
     (TABLE, "crafting_table", ""),
+    (GLOWSTONE, "glowstone", ""),
 ];
 
 fn turns(value: Option<&Value>) -> Option<usize> {
@@ -186,7 +187,7 @@ pub(super) fn load<R: Read + Seek>(
         packs,
         atlas,
         slots,
-        next: 16,
+        next: 17,
     };
     let mut models = Models::default();
     let mut count = 0;

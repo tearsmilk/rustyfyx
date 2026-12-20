@@ -32,6 +32,8 @@ fn key(k: K) -> Option<Key> {
         K::KeyF => Key::F,
         K::KeyQ => Key::Q,
         K::KeyH => Key::H,
+        K::KeyG => Key::G,
+        K::KeyN => Key::N,
         K::ShiftLeft => Key::LeftShift,
         K::Space => Key::Space,
         K::ArrowLeft => Key::Left,

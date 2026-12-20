@@ -218,6 +218,7 @@ mod native {
             (13, "crafting_table", "up", "crafting_table_top", WHITE),
             (14, "crafting_table", "north", "crafting_table_front", WHITE),
             (15, "crafting_table", "east", "crafting_table_side", WHITE),
+            (16, "glowstone", "all", "glowstone", WHITE),
         ] {
             let table = definition(packs, &format!("block/{block}")).textures;
             let fallback = format!("block/{fallback}");
@@ -258,7 +259,7 @@ mod native {
             }
             loaded += 1;
         }
-        eprintln!("Loaded {loaded}/16 block texture slots");
+        eprintln!("Loaded {loaded}/17 block texture slots");
         let models = bake::load(packs, &mut atlas, slots);
         if loaded == 0 && atlas.as_raw().iter().all(|&b| b == 0) {
             return Atlas::empty();
@@ -350,7 +351,7 @@ mod native {
             assert!(f.points.iter().all(|p| p.x == 0.5));
             assert_eq!(f.uv[0], vec2(0., 1.));
             assert_eq!(f.uv[1], vec2(0.5, 1.));
-            assert_eq!(f.slot, 16);
+            assert_eq!(f.slot, 17);
             assert!(!atlas.models.opaque(LOG_X));
             assert_eq!(atlas.models.faces(LOG_Z, [0; 3]).len(), 6);
         }

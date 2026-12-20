@@ -1,4 +1,4 @@
-use crate::{models::Models, terrain::*};
+use crate::{lighting::Lighting, models::Models, terrain::*};
 use macroquad::prelude::*;
 use rustyfyx_world::{ChunkKey, Position, VOLUME, View, World};
 use std::collections::BTreeMap;
@@ -23,12 +23,12 @@ uniform mat4 Projection;
 uniform vec4 Eye;
 varying highp vec3 relative;
 varying highp vec2 uv;
-varying lowp vec3 tint;
+varying lowp vec4 tint;
 varying highp vec4 info;
 void main(){
     gl_Position=Projection*Model*vec4(position,1.);
     relative=position-Eye.xyz;
-    tint=color0.rgb/255.;
+    tint=color0/255.;
     info=normal;
     uv=texcoord;
 }"#;
@@ -39,6 +39,7 @@ pub fn swatch(kind: u32) -> Color {
         STONE => 0x96939e,
         PLANKS | SLAB | SLAB_TOP | SLAB_DOUBLE => 0xc3975f,
         TABLE => 0xb37544,
+        GLOWSTONE => 0xffce65,
         WOOD | LOG_X | LOG_Z => 0x8c5141,
         BLOOM => 0xff95bc,
         LEAF => 0x328565,
@@ -87,6 +88,7 @@ fn mesh(
     anchor: Position,
     models: &Models,
     sealed: &mut BTreeMap<ChunkKey, bool>,
+    lights: &Lighting,
 ) -> Vec<Mesh> {
     let Some(c) = world.chunk(key) else {
         return vec![];
@@ -147,15 +149,12 @@ fn mesh(
             if id == WATER {
                 shade = daylight * (0.94 + seed * 0.07);
             }
-            // Overhead canopy shade is confined to the neighboring section.
-            if n.y > 0.5
-                && (1..=9).any(|dy| {
-                    p[1].checked_add(dy)
-                        .is_some_and(|y| world.solid([p[0], y, p[2]]))
-                })
-            {
-                shade *= 0.76;
-            }
+            // Sample the free space on the visible side of the face. The inner
+            // horizontal surface of a slab lies in its own cell.
+            let inside = (id == SLAB && n.y > 0.) || (id == SLAB_TOP && n.y < 0.);
+            let normal = if inside { IVec3::ZERO } else { face.normal };
+            let sample = |delta: IVec3| adjacent(p, delta).map_or([0, 0], |q| lights.sample(q));
+            let center = sample(normal);
             let base = batch.vertices.len() as u16;
             for (j, local) in face.points.into_iter().enumerate() {
                 let axis = if n.x != 0. {
@@ -175,20 +174,41 @@ fn mesh(
                 b[v] = if local[v] < 0.5 { -1 } else { 1 };
                 both[u] = a[u];
                 both[v] = b[v];
-                let neighbor = |d: Position| {
-                    models.opaque(world.state(std::array::from_fn(|i| p[i].saturating_add(d[i]))))
-                };
+                let offset =
+                    |d: Position| IVec3::from_array(d.map(|x| x as i32)) - face.normal + normal;
+                let neighbor =
+                    |d: IVec3| adjacent(p, d).is_some_and(|q| models.opaque(world.state(q)));
+                let (a, b, both) = (offset(a), offset(b), offset(both));
+                let (side_a, side_b) = (neighbor(a), neighbor(b));
+                let diagonal = side_a && side_b || neighbor(both);
+                let mut sum = vec2(center[0] as f32, center[1] as f32);
+                let mut count = 1.;
+                for (d, blocked) in [(a, side_a), (b, side_b), (both, diagonal)] {
+                    if !blocked {
+                        let [sky, block] = sample(d);
+                        sum += vec2(sky as f32, block as f32);
+                        count += 1.;
+                    }
+                }
+                let levels = sum / (count * 15.);
                 let occlusion = if id == WATER {
                     0
                 } else {
-                    u8::from(neighbor(a)) + u8::from(neighbor(b)) + u8::from(neighbor(both))
+                    u8::from(side_a) + u8::from(side_b) + u8::from(diagonal)
                 };
-                let light = shade * (1. - 0.105 * f32::from(occlusion));
+                let light = if id == GLOWSTONE {
+                    1.
+                } else {
+                    shade * (1. - 0.105 * f32::from(occlusion))
+                };
                 let point = relative(p, anchor) + local;
                 let mut vert = Vertex::new2(point, face.uv[j], tint(swatch(id), light));
-                // Integer components are constant across each quad. See terrain.frag.
+                // RGB is the procedural fallback. Alpha carries the directional
+                // shade for textured faces. The remaining fields are shared GLSL inputs.
+                vert.color[3] = (light * 204.).round().clamp(0., 255.) as u8;
                 let packed = (id.min(31) + 32 * face.slot) as f32;
-                vert.normal = vec4(packed, seed, n.y, light);
+                let grain = seed + if n.y > 0.5 { 2. } else { 0. };
+                vert.normal = vec4(packed, grain, levels.x, levels.y);
                 batch.vertices.push(vert);
             }
             batch
@@ -204,6 +224,8 @@ fn mesh(
 
 pub struct Scene {
     pub models: Models,
+    pub light: Option<Lighting>,
+    pub day: f32,
     pub anchor: Position,
     pub meshes: BTreeMap<ChunkKey, Batch>,
     revision: u64,
@@ -239,7 +261,10 @@ impl Gl {
                     } else {
                         vec![]
                     },
-                    uniforms: vec![UniformDesc::new(name, UniformType::Float4)],
+                    uniforms: vec![
+                        UniformDesc::new(name, UniformType::Float4),
+                        UniformDesc::new("Sun", UniformType::Float4),
+                    ],
                 },
             )
             .expect("GL shader compilation")
@@ -256,6 +281,8 @@ impl Gl {
 precision highp float;
 varying highp vec2 screen;
 uniform vec4 Look;
+uniform vec4 Sun;
+#define Daylight Sun.x
 #define out_color gl_FragColor
 "#,
                     include_str!("sky.frag")
@@ -270,9 +297,11 @@ uniform vec4 Look;
 precision highp float;
 varying highp vec2 uv;
 varying highp vec3 relative;
-varying lowp vec3 tint;
+varying lowp vec4 tint;
 varying highp vec4 info;
 uniform vec4 Eye;
+uniform vec4 Sun;
+#define Daylight Sun.x
 uniform sampler2D BlockAtlas;
 vec4 sampleBlock(vec2 p){return texture2D(BlockAtlas,p);}
 #define out_color gl_FragColor
@@ -292,6 +321,8 @@ impl Scene {
         Self {
             anchor,
             models,
+            light: None,
+            day: 1.,
             meshes: BTreeMap::new(),
             revision: 0,
         }
@@ -303,28 +334,32 @@ impl Scene {
         }
         let visible = View::new(center, [3, 3, 3]);
         self.meshes.retain(|k, _| visible.contains(*k));
+        if self.light.as_ref().is_none_or(|old| old.center != center) {
+            let next = Lighting::new(world, center);
+            if let Some(old) = &self.light {
+                self.meshes.retain(|&key, _| next.matches_section(old, key));
+            }
+            self.light = Some(next);
+        }
+        let lights = self.light.as_ref().unwrap();
         let mut sealed = BTreeMap::new();
         for key in visible.keys() {
             if world.chunk(key).is_some() {
                 self.meshes.entry(key).or_insert_with(|| {
                     self.revision += 1;
                     Batch {
-                        parts: mesh(world, key, self.anchor, &self.models, &mut sealed),
+                        parts: mesh(world, key, self.anchor, &self.models, &mut sealed, lights),
                         revision: self.revision,
                     }
                 });
             }
         }
     }
-    pub fn changed(&mut self, p: Position) {
-        // Neighbors may share an ambient-occlusion sample or a canopy shadow.
-        let lo = ChunkKey::of([
-            p[0].saturating_sub(1),
-            p[1].saturating_sub(9),
-            p[2].saturating_sub(1),
-        ])
-        .xyz();
-        let hi = ChunkKey::of(p.map(|x| x.saturating_add(1))).xyz();
+    pub fn changed(&mut self, p: Position, state: u32) {
+        let (min, max) = self.light.as_mut().map_or((p, p), |l| l.edit(p, state));
+        // Corner lighting and face culling also touch the one-cell halo.
+        let lo = ChunkKey::of(min.map(|x| x.saturating_sub(1))).xyz();
+        let hi = ChunkKey::of(max.map(|x| x.saturating_add(1))).xyz();
         self.meshes
             .retain(|k, _| (0..3).any(|i| !(lo[i]..=hi[i]).contains(&k.xyz()[i])));
     }
@@ -346,6 +381,9 @@ impl Scene {
 impl Gl {
     pub fn draw(&self, scene: &Scene, eye: Vec3, dir: Vec3, yaw: f32, pitch: f32) {
         clear_background(SKYBLUE);
+        let sun = vec4(scene.day, 0., 0., 0.);
+        self.sky.set_uniform("Sun", sun);
+        self.land.set_uniform("Sun", sun);
         let aspect = screen_width() / screen_height().max(1.);
         self.sky
             .set_uniform("Look", vec4(yaw, pitch, aspect, (FOV * 0.5).tan()));
@@ -388,7 +426,15 @@ mod tests {
         assert!(covered(&models, &w, q, SLAB, IVec3::NEG_X));
         w.set_state(p, SLAB);
         assert!(covered(&models, &w, p, SLAB, IVec3::X));
-        let parts = mesh(&w, ChunkKey::of(q), p, &models, &mut BTreeMap::new());
+        let lights = Lighting::new(&w, ChunkKey::of(q));
+        let parts = mesh(
+            &w,
+            ChunkKey::of(q),
+            p,
+            &models,
+            &mut BTreeMap::new(),
+            &lights,
+        );
         assert_eq!(parts[0].indices.len(), 30);
         assert!(parts[0].vertices.iter().all(|v| v.position.y <= 0.5));
         assert!(parts[0].vertices.iter().any(|v| v.position.y == 0.5));

@@ -7,6 +7,7 @@ mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod graphics;
 mod hud;
+mod lighting;
 mod models;
 mod player;
 mod render;
@@ -60,6 +61,8 @@ struct Game {
     locked: bool,
     help: bool,
     slot: usize,
+    lamp: bool,
+    night: bool,
     failed: bool,
     loading_error: bool,
     previous: Option<ChunkKey>,
@@ -81,6 +84,8 @@ impl Game {
             locked: false,
             help: false,
             slot: 0,
+            lamp: false,
+            night: false,
             failed: false,
             loading_error: false,
             previous: None,
@@ -88,6 +93,13 @@ impl Game {
             target: None,
             #[cfg(not(target_arch = "wasm32"))]
             graphics: graphics::Settings::new(api),
+        }
+    }
+    fn item(&self, i: usize) -> u32 {
+        if i == 8 && self.lamp {
+            terrain::GLOWSTONE
+        } else {
+            PALETTE[i]
         }
     }
     fn eye(&self) -> Vec3 {
@@ -114,6 +126,11 @@ impl Game {
         if input.key(KeyCode::H) {
             self.help = !self.help;
         }
+        if input.key(KeyCode::N) {
+            self.night = !self.night;
+        }
+        let delta = if self.night { -dt } else { dt };
+        self.scene.day = (self.scene.day + delta * 1.6).clamp(0., 1.);
         if input.key(KeyCode::F) {
             self.player.flying = !self.player.flying;
         }
@@ -137,6 +154,13 @@ impl Game {
         ];
         if let Some(i) = keys.into_iter().position(|k| input.key(k)) {
             self.slot = i;
+            if i == 8 {
+                self.lamp = false;
+            }
+        }
+        if input.key(KeyCode::G) {
+            self.lamp = !(self.lamp && self.slot == 8);
+            self.slot = 8;
         }
         let wheel = input.wheel;
         if wheel != 0. {
@@ -159,10 +183,10 @@ impl Game {
         }
         let center = ChunkKey::of(step.base);
         if self.previous != Some(center) {
-            if let Err(e) = self
-                .client
-                .move_to(View::new(center, [4, 4, 4]), &mut self.store)
-            {
+            if let Err(e) = self.client.move_to(
+                View::new(center, [lighting::LOAD_RADIUS; 3]),
+                &mut self.store,
+            ) {
                 eprintln!("Loading world: {e}");
                 self.failed = true;
                 if self.previous.is_none() || self.spawning {
@@ -188,7 +212,7 @@ impl Game {
             let change = if click {
                 Some((hit.cell, 0))
             } else if input.right {
-                hit.placement(self.client.world(), PALETTE[self.slot])
+                hit.placement(self.client.world(), self.item(self.slot))
                     .filter(|&(p, id)| !self.player.overlaps(p, id))
             } else {
                 None
@@ -196,7 +220,7 @@ impl Game {
             if let Some((p, state)) = change {
                 self.client.edit(p, state);
                 self.failed = self.client.flush(&mut self.store).is_err();
-                self.scene.changed(p);
+                self.scene.changed(p, state);
                 self.scene
                     .sync(self.client.world(), ChunkKey::of(self.player.base));
                 target = self.player.target(self.client.world());

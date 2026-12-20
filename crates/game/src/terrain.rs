@@ -25,6 +25,7 @@ pub const PLANKS: u32 = 13;
 pub const TABLE: u32 = 14;
 pub const LOG_X: u32 = 15;
 pub const LOG_Z: u32 = 16;
+pub const GLOWSTONE: u32 = 17;
 pub const PALETTE: [u32; 9] = [GRASS, STONE, WOOD, BLOOM, LEAF, SAND, SLAB, PLANKS, TABLE];
 
 /// Collision and interaction shapes belong to the state, not the resource pack.

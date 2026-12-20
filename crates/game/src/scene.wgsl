@@ -21,11 +21,11 @@ struct Land {
     @builtin(position) pos: vec4<f32>,
     @location(0) @interpolate(perspective, centroid) uv: vec2<f32>,
     @location(1) @interpolate(perspective, centroid) relative: vec3<f32>,
-    @location(2) @interpolate(perspective, centroid) tint: vec3<f32>,
+    @location(2) @interpolate(perspective, centroid) tint: vec4<f32>,
     @location(3) @interpolate(perspective, centroid) info: vec4<f32>,
 }
 @vertex fn terrain(@location(0) position:vec3f, @location(1) uv:vec2f,
-                   @location(2) rgb:vec3f, @location(3) info:vec4f) -> Land {
+                   @location(2) rgb:vec4f, @location(3) info:vec4f) -> Land {
     return Land(frame.clip * vec4f(position,1), uv, position-frame.eye.xyz, rgb, info);
 }
 

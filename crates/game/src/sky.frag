@@ -23,5 +23,16 @@ void main() {
         vec3 vapor=mix(vec3(.94,.892,.87),vec3(1.,.996,.947),step(.72,n));
         sky=mix(sky,vapor,.89*density*(1.-smoothstep(.97,.997,glow)));
     }
-    out_color=vec4(sky,1.);
+    vec3 night=mix(vec3(.064,.102,.205),vec3(.012,.018,.064),smoothstep(0.,.78,ray.y));
+    if(ray.y>.055){
+        vec2 stars=ray.xz/(1.+ray.y)*195.;
+        float star=hash(floor(stars)+vec2(54.,13.));
+        vec2 center=abs(fract(stars)-.5);
+        if(star>.993 && max(center.x,center.y)<.19)
+            night+=vec3(.84,.9,1.)*smoothstep(.055,.29,ray.y);
+    }
+    if(max(sun.y,abs(dot(ray-light,normalize(vec3(-light.z,0.,light.x)))))<.043 && glow>.9)
+        night=vec3(.82,.89,1.);
+    night+=vec3(.06,.085,.16)*pow(glow,24.);
+    out_color=vec4(mix(night,sky,Daylight),1.);
 }
