@@ -79,7 +79,10 @@ fn sprite(canvas: &mut impl Canvas, [x, y, w, h]: [u32; 4], pos: Vec2, scale: f3
     ];
     canvas.tile(
         offsets.map(|v| pos + v * scale),
-        offsets.map(|v| (vec2(x as f32, y as f32) + v) / 512.),
+        offsets.map(|v| {
+            (vec2(x as f32, y as f32) + v)
+                / vec2(crate::assets::WIDTH as f32, crate::assets::HEIGHT as f32)
+        }),
         1.,
     );
 }
@@ -96,6 +99,15 @@ fn name(id: u32) -> &'static str {
         PLANKS => "Oak Planks",
         TABLE => "Crafting Table",
         GLOWSTONE => "Glowstone",
+        EARTH => "Dirt",
+        SNOW => "Snow Block",
+        COBBLE => "Cobblestone",
+        BRICKS => "Bricks",
+        STONE_BRICKS => "Stone Bricks",
+        BOOKSHELF => "Bookshelf",
+        IRON_BLOCK => "Block of Iron",
+        GOLD_BLOCK => "Block of Gold",
+
         _ => "Block",
     }
 }
@@ -159,7 +171,7 @@ fn item(canvas: &mut impl Canvas, game: &Game, id: u32, center: Vec2, size: f32,
         let cell = vec2((face.slot % 8) as f32, (face.slot / 8) as f32);
         let uv = face
             .uv
-            .map(|p| (cell + p * 0.998 + Vec2::splat(0.001)) / 8.);
+            .map(|p| (cell + p * 0.998 + Vec2::splat(0.001)) / vec2(8., 9.));
         canvas.tile(points, uv, light);
     }
 }
@@ -173,9 +185,162 @@ fn ui_scale(w: f32, h: f32) -> f32 {
         .min(h / 64.)
 }
 
+fn panel(canvas: &mut impl Canvas, r: Rect, s: f32, fill: Color, top: Color, base: Color) {
+    let Rect { x, y, w, h } = r;
+    canvas.rect(x, y, w, h, base);
+    canvas.rect(x, y, w - s, h - s, top);
+    canvas.rect(x + s, y + s, w - 2. * s, h - 2. * s, fill);
+}
+
+fn browser<C: Canvas>(canvas: &mut C, game: &Game, menu: &crate::inventory::Menu, viewport: Vec2) {
+    use crate::inventory::{COUNT, Hit, Layout};
+    let bar = &game.inventory;
+    let grid = Layout::new(viewport);
+    let s = grid.scale;
+    let color = Color::from_hex;
+    let dark = color(0x282527);
+    let edge = color(0x635548);
+    let metal = color(0xcac1b1);
+    let lit = color(0xfff6df);
+    let gold = color(0xffc158);
+    let coal = color(0x433e3c);
+    let text = |c: &mut C, label: &str, x: f32, y: f32, size: f32, col: Color| {
+        let p = grid.origin + vec2(x, y) * s;
+        c.text(label, p.x, p.y, size * s, col);
+    };
+    canvas.rect(
+        0.,
+        0.,
+        viewport.x,
+        viewport.y,
+        Color::new(0.055, 0.049, 0.065, 0.55),
+    );
+    let frame = grid.rect(0., 0., 244., 166.);
+    canvas.rect(
+        frame.x + 3. * s,
+        frame.y + 4. * s,
+        frame.w,
+        frame.h,
+        Color::new(0., 0., 0., 0.35),
+    );
+    canvas.rect(frame.x, frame.y, frame.w, frame.h, dark);
+    panel(
+        canvas,
+        grid.rect(2., 2., 240., 162.),
+        2. * s,
+        metal,
+        lit,
+        edge,
+    );
+    panel(
+        canvas,
+        grid.rect(6., 6., 232., 20.),
+        s,
+        color(0x39463d),
+        color(0x657969),
+        dark,
+    );
+    text(canvas, "Building Blocks", 14., 20., 14., lit);
+    let close = grid.bounds(Hit::Close);
+    let over = menu.hover == Some(Hit::Close);
+    panel(
+        canvas,
+        close,
+        s,
+        if over {
+            color(0xbb5545)
+        } else {
+            color(0x58665b)
+        },
+        color(0x859385),
+        dark,
+    );
+    text(canvas, "X", 218., 20., 14., WHITE);
+    for (i, &id) in CATALOG.iter().enumerate() {
+        let r = grid.bounds(Hit::Material(i));
+        let active = menu.focus == i;
+        let fill = if active {
+            color(0xffdd97)
+        } else {
+            color(0x978d81)
+        };
+        panel(canvas, r, s, fill, edge, lit);
+        if active {
+            canvas.border(r.x - s, r.y - s, r.w + 2. * s, r.h + 2. * s, s, dark);
+            canvas.border(r.x, r.y, r.w, r.h, s, gold);
+        }
+        item(canvas, game, id, r.center(), 10.8 * s, false);
+    }
+    let id = match menu.hover {
+        Some(Hit::Slot(i)) => bar.item(i),
+        _ => CATALOG[menu.focus],
+    };
+    text(canvas, name(id), 15., 97., 14., dark);
+    let reset = grid.bounds(Hit::Reset);
+    panel(
+        canvas,
+        reset,
+        s,
+        if menu.hover == Some(Hit::Reset) {
+            lit
+        } else {
+            metal
+        },
+        lit,
+        edge,
+    );
+    text(canvas, "R Reset", 178., 97., 12., coal);
+    for i in 0..COUNT {
+        let r = grid.bounds(Hit::Slot(i));
+        let active = bar.selected == i;
+        let over = menu.hover == Some(Hit::Slot(i));
+        panel(
+            canvas,
+            r,
+            s,
+            if over { color(0x796c56) } else { coal },
+            dark,
+            lit,
+        );
+        if active {
+            canvas.border(r.x - s, r.y - s, r.w + 2. * s, r.h + 2. * s, s, dark);
+            canvas.border(r.x, r.y, r.w, r.h, s, gold);
+        }
+        item(canvas, game, bar.item(i), r.center(), 10.5 * s, false);
+        text(
+            canvas,
+            &(i + 1).to_string(),
+            22. + 24. * i as f32,
+            140.,
+            12.,
+            if active { dark } else { edge },
+        );
+    }
+    let footer = grid.rect(6., 144., 232., 16.);
+    canvas.rect(footer.x, footer.y, footer.w, footer.h, coal);
+    if bar.failed {
+        text(
+            canvas,
+            "Hotbar save failed",
+            15.,
+            155.,
+            12.,
+            color(0xffa995),
+        );
+    } else {
+        text(canvas, "Click or 1-9 to assign", 14., 155., 12., lit);
+        text(canvas, "E Close", 181., 155., 12., gold);
+    }
+}
+
 pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
     let player = &game.player;
-    let (slot, focus, stats, error) = (game.slot, game.locked, game.help, game.failed);
+    let (slot, focus, stats, error) = (
+        game.inventory.selected,
+        game.locked,
+        game.help,
+        game.failed || game.inventory.failed,
+    );
     let ink = Color::new(0.04, 0.08, 0.13, 0.82);
     let gold = Color::from_hex(0xffde90);
     let cx = (w / 2.).round();
@@ -236,6 +401,10 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
         canvas.text(settings.status, x + 20., y + 231., 18., gold);
         return;
     }
+    if let Some(menu) = &game.inventory.menu {
+        browser(canvas, game, menu, vec2(w, h));
+        return;
+    }
     if game.hide_ui && !error {
         return;
     }
@@ -246,7 +415,7 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
     item(
         canvas,
         game,
-        game.item(slot),
+        game.inventory.item(slot),
         vec2(w - hand_size * 0.53, h - hand_size * 0.30),
         hand_size,
         true,
@@ -266,15 +435,32 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
     );
     for i in 0..PALETTE.len() {
         let center = vec2(left + (11. + 20. * i as f32) * sc, bottom + 11. * sc);
-        item(canvas, game, game.item(i), center, 10. * sc, false);
+        item(
+            canvas,
+            game,
+            game.inventory.item(i),
+            center,
+            10. * sc,
+            false,
+        );
     }
     if error || (!focus && !stats) || game.highlight > 0. {
         let (msg, alpha) = if error {
-            ("Save failed  /  check storage", 1.)
+            (
+                if game.inventory.failed {
+                    "Hotbar not saved  /  R in blocks to reset"
+                } else {
+                    "Save failed  /  check storage"
+                },
+                1.,
+            )
         } else if !focus {
-            ("Click to play   /   H help", 1.)
+            ("Click to play   /   E blocks   /   H help", 1.)
         } else {
-            (name(game.item(slot)), (game.highlight * 2.).min(1.))
+            (
+                name(game.inventory.item(slot)),
+                (game.highlight * 2.).min(1.),
+            )
         };
         let font = (sc * 10.).clamp(14., 42.).min(w / (msg.len() as f32 * 0.6));
         let width = canvas.width(msg) * font / 18.;
@@ -311,6 +497,7 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
             format!("RUSTYFYX    {mode}    {} fps", fps),
             format!("XYZ    {x}   {y}   {z}"),
             format!("Sky {sky}    Block {block}    {phase}"),
+            "E blocks    P pick block".into(),
             "N day/night    G glowstone".into(),
             "WASD move    Shift fast    R home".into(),
             "F fly/walk    Space up/jump    Q down".into(),
@@ -350,7 +537,7 @@ mod tests {
     }
     #[test]
     fn all_selectable_items_have_labels() {
-        for id in PALETTE.into_iter().chain([GLOWSTONE]) {
+        for id in CATALOG {
             assert_ne!(name(id), "Block");
         }
     }

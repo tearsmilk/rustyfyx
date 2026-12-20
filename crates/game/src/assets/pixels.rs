@@ -1,6 +1,6 @@
 //! Original 16-pixel materials for installations without a resource pack.
 //! Build once, then use exactly the same UVs and shading as external PNGs.
-use super::{GRID, TILE};
+use super::{GRID, HEIGHT, TILE, WATER_START, WIDTH};
 use image::{Rgba, RgbaImage};
 
 fn pixel(slot: u32, x: u32, y: u32) -> u32 {
@@ -86,9 +86,78 @@ fn pixel(slot: u32, x: u32, y: u32) -> u32 {
                 [0xd88a32, 0xffb847, 0xffdf77, 0xfff9c5][tone]
             }
         }
-        32..64 => {
+        // Uneven, staggered stones with a chipped edge.
+        17 => {
+            let u = (x + 3 * (y / 4)) % 8;
+            let v = y % 4;
+            if v == 3 || u == 0 || (v == 0 && u == 7) {
+                0x44484e
+            } else if v == 0 || u == 1 {
+                0xa8a9a5
+            } else {
+                [0x636569, 0x737880, 0x848787, 0x989893][tone]
+            }
+        }
+        18 | 19 => {
+            let height = if slot == 18 { 4 } else { 8 };
+            let u = (x + height * (y / height)) % (height * 2);
+            let v = y % height;
+            if slot == 18 {
+                if v == height - 1 || u == 0 {
+                    0xd4be9e
+                } else if v == 0 {
+                    0xcf7355
+                } else {
+                    [0x944636, 0xa54a39, 0xb35a46, 0xbf604b][tone]
+                }
+            } else if v == height - 1 || u == 0 {
+                0x48494d
+            } else if v == 0 || u == 1 {
+                0xadb0b2
+            } else if v == height - 2 || u == 15 {
+                0x686b72
+            } else {
+                [0x787c82, 0x858990, 0x8c8f95, 0x979597][tone]
+            }
+        }
+        20 => {
+            let v = y % 8;
+            let book = noise(x / 2, y / 8 + 29);
+            if v == 7 || v == 0 {
+                boards()
+            } else if x == 0 || x == 15 || v <= book % 3 {
+                0x452a22
+            } else if v == 5 && book % 2 == 0 {
+                0xeac079
+            } else if x % 2 == 0 {
+                0x553735
+            } else {
+                [0xb93739, 0x47754f, 0x336098, 0xc17c30, 0x67989d, 0x8c4359][(book % 6) as usize]
+            }
+        }
+        21 | 22 => {
+            let shades = if slot == 21 {
+                [0x828992, 0xb8c1c9, 0xd3dadf, 0xe4eaec, 0xf9fcff]
+            } else {
+                [0xa26318, 0xd39118, 0xf5bd26, 0xffd849, 0xfff398]
+            };
+            shades[if x == 15 || y == 15 {
+                0
+            } else if x == 0 || y == 0 {
+                4
+            } else if x == 14 || y == 14 {
+                1
+            } else if (6..=8).contains(&(x + y)) || x + y == 12 {
+                4
+            } else if x + y < 19 {
+                3
+            } else {
+                2
+            }]
+        }
+        40..72 => {
             let t = std::f32::consts::TAU / 32.;
-            let phase = (slot - 32) as f32 * t;
+            let phase = (slot - WATER_START) as f32 * t;
             let u = x as f32 * t * 2.;
             let v = y as f32 * t * 2.;
             let ripple = (v * 3. + (u + phase).sin() + phase).sin() + (u + v * 2. - phase).sin();
@@ -105,9 +174,9 @@ fn pixel(slot: u32, x: u32, y: u32) -> u32 {
 }
 
 pub(super) fn atlas() -> RgbaImage {
-    let mut out = RgbaImage::new(GRID * TILE, GRID * TILE);
+    let mut out = RgbaImage::new(WIDTH, HEIGHT);
     let step = TILE / 16;
-    for slot in (0..=16).chain(32..64) {
+    for slot in (0..crate::terrain::GOLD_BLOCK).chain(WATER_START..WATER_START + 32) {
         if slot == 6 {
             continue;
         }
@@ -174,13 +243,23 @@ mod tests {
         let tile = |i: u32| {
             image::imageops::crop_imm(&tex, i % GRID * TILE, i / GRID * TILE, TILE, TILE).to_image()
         };
-        for slot in (0..=16).chain(32..64).filter(|&i| i != 6) {
+        for slot in (0..crate::terrain::GOLD_BLOCK)
+            .chain(WATER_START..WATER_START + 32)
+            .filter(|&i| i != 6)
+        {
             let material = tile(slot);
             assert!(material.pixels().all(|p| p[3] == 255));
             assert!(material.pixels().any(|p| p != material.get_pixel(0, 0)));
         }
         assert_eq!(tile(7), tile(11));
-        for (a, b) in [(0, 9), (9, 11), (2, 10), (12, 13), (14, 15), (32, 33)] {
+        for (a, b) in [
+            (0, 9),
+            (9, 11),
+            (2, 10),
+            (12, 13),
+            (14, 15),
+            (WATER_START, WATER_START + 1),
+        ] {
             assert_ne!(tile(a), tile(b));
         }
     }

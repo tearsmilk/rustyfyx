@@ -24,6 +24,8 @@ impl std::fmt::Display for Failure {
 
 fn key(k: K) -> Option<Key> {
     Some(match k {
+        K::KeyE => Key::E,
+        K::KeyP => Key::P,
         K::KeyW => Key::W,
         K::KeyA => Key::A,
         K::KeyS => Key::S,
@@ -134,11 +136,13 @@ impl Client {
             self.frames = 0;
         }
         let locked = self.game.locked;
+        self.input.viewport = vec2(size.width as f32, size.height as f32);
         self.game.update(&self.input, dt);
         if locked != self.game.locked {
             self.capture(self.game.locked);
         }
         self.input.pressed.clear();
+        self.input.middle = false;
         self.input.left = false;
         self.input.right = false;
         self.input.delta = Default::default();
@@ -213,12 +217,17 @@ impl ApplicationHandler for Application {
                     }
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                input.pointer = Some(vec2(position.x as f32, position.y as f32))
+            }
+            WindowEvent::CursorLeft { .. } => input.pointer = None,
             WindowEvent::MouseInput {
                 button,
                 state: ElementState::Pressed,
                 ..
             } => match button {
                 MouseButton::Left => input.left = true,
+                MouseButton::Middle => input.middle = true,
                 MouseButton::Right => input.right = true,
                 _ => {}
             },

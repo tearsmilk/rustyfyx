@@ -2,21 +2,22 @@
 mod pixels;
 const TILE: u32 = 64;
 const GRID: u32 = 8;
-// Slots 29..31 double as a 192x64 strip for HUD sprites.
-pub const BAR: [u32; 4] = [320, 192, 182, 22];
-pub const SELECT: [u32; 4] = [320, 216, 24, 23];
-pub const AIM: [u32; 4] = [346, 216, 15, 15];
+pub const WIDTH: u32 = GRID * TILE;
+pub const HEIGHT: u32 = 9 * TILE;
+// Slots 37..39 form a 192x64 strip for HUD sprites. 40..72 are water frames.
+const WATER_START: u32 = 40;
+pub const BAR: [u32; 4] = [320, 256, 182, 22];
+pub const SELECT: [u32; 4] = [320, 280, 24, 23];
+pub const AIM: [u32; 4] = [346, 280, 15, 15];
 
 pub struct Atlas {
     pub models: crate::models::Models,
-    pub side: u16,
     pub rgba: Vec<u8>,
 }
 impl Atlas {
     pub fn builtin() -> Self {
         Self {
             models: Default::default(),
-            side: (GRID * TILE) as u16,
             rgba: pixels::atlas().into_raw(),
         }
     }
@@ -243,7 +244,7 @@ mod native {
         let leaves = biome(packs, "colormap/foliage", [119, 171, 47]);
         let mut slots = HashMap::new();
         let mut loaded = 0;
-        // Keep indices in sync with terrain.frag. 32..64 hold water frames.
+        // Keep indices in sync with terrain.frag. 40..72 hold water frames.
         for (index, block, key, fallback, color) in [
             (0, "grass_block", "top", "grass_block_top", grass),
             (1, "stone", "all", "stone", WHITE),
@@ -261,6 +262,12 @@ mod native {
             (14, "crafting_table", "north", "crafting_table_front", WHITE),
             (15, "crafting_table", "east", "crafting_table_side", WHITE),
             (16, "glowstone", "all", "glowstone", WHITE),
+            (17, "cobblestone", "all", "cobblestone", WHITE),
+            (18, "bricks", "all", "bricks", WHITE),
+            (19, "stone_bricks", "all", "stone_bricks", WHITE),
+            (20, "bookshelf", "side", "bookshelf", WHITE),
+            (21, "iron_block", "all", "iron_block", WHITE),
+            (22, "gold_block", "all", "gold_block", WHITE),
         ] {
             let table = definition(packs, &format!("block/{block}")).textures;
             let fallback = format!("block/{fallback}");
@@ -297,11 +304,15 @@ mod native {
         if let Some(src) = png(packs, "block/water_still") {
             let frames = src.height() / src.width();
             for i in 0..32 {
-                put(&mut atlas, 32 + i, &tile(&src, i % frames, [63, 118, 228]));
+                put(
+                    &mut atlas,
+                    super::WATER_START + i,
+                    &tile(&src, i % frames, [63, 118, 228]),
+                );
             }
             loaded += 1;
         }
-        eprintln!("Loaded {loaded}/17 block texture slots");
+        eprintln!("Loaded {loaded}/23 block texture slots");
         let models = bake::load(packs, &mut atlas, slots);
         let mut sprites = 0;
         for (name, [x, y, w, h]) in [
@@ -318,7 +329,6 @@ mod native {
         eprintln!("Loaded {sprites}/3 HUD sprites");
         Atlas {
             models,
-            side: atlas.width() as u16,
             rgba: atlas.into_raw(),
         }
     }
@@ -453,7 +463,7 @@ mod native {
             assert!(f.points.iter().all(|p| p.x == 0.5));
             assert_eq!(f.uv[0], vec2(0., 1.));
             assert_eq!(f.uv[1], vec2(0.5, 1.));
-            assert_eq!(f.slot, 17);
+            assert_eq!(f.slot, crate::terrain::GOLD_BLOCK);
             assert!(!atlas.models.opaque(LOG_X));
             assert_eq!(atlas.models.faces(LOG_Z, [0; 3]).len(), 6);
         }

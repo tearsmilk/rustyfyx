@@ -63,6 +63,7 @@ pub fn tile_index(id: u32, dir: IVec3) -> u32 {
             if dir[axis] != 0 { 10 } else { 2 }
         }
         SLAB | SLAB_TOP | SLAB_DOUBLE | PLANKS => 12,
+        BOOKSHELF if dir.y != 0 => 12,
         TABLE => match dir {
             IVec3::Y => 13,
             IVec3::NEG_Y => 12,
@@ -129,7 +130,7 @@ impl Variants {
     }
 }
 
-pub struct Models(pub [Variants; GLOWSTONE as usize + 1]);
+pub struct Models(pub [Variants; GOLD_BLOCK as usize + 1]);
 impl Default for Models {
     fn default() -> Self {
         Self(std::array::from_fn(|i| Variants {

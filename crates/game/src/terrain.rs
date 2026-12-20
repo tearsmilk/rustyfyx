@@ -26,6 +26,32 @@ pub const TABLE: u32 = 14;
 pub const LOG_X: u32 = 15;
 pub const LOG_Z: u32 = 16;
 pub const GLOWSTONE: u32 = 17;
+pub const COBBLE: u32 = 18;
+pub const BRICKS: u32 = 19;
+pub const STONE_BRICKS: u32 = 20;
+pub const BOOKSHELF: u32 = 21;
+pub const IRON_BLOCK: u32 = 22;
+pub const GOLD_BLOCK: u32 = 23;
+pub const CATALOG: [u32; 18] = [
+    GRASS,
+    EARTH,
+    STONE,
+    COBBLE,
+    STONE_BRICKS,
+    BRICKS,
+    SAND,
+    SNOW,
+    GLOWSTONE,
+    WOOD,
+    PLANKS,
+    SLAB,
+    LEAF,
+    BLOOM,
+    TABLE,
+    BOOKSHELF,
+    IRON_BLOCK,
+    GOLD_BLOCK,
+];
 pub const PALETTE: [u32; 9] = [GRASS, STONE, WOOD, BLOOM, LEAF, SAND, SLAB, PLANKS, TABLE];
 
 /// Collision and interaction shapes belong to the state, not the resource pack.

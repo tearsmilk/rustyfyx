@@ -40,6 +40,11 @@ pub fn swatch(kind: u32) -> Color {
         PLANKS | SLAB | SLAB_TOP | SLAB_DOUBLE => 0xc3975f,
         TABLE => 0xb37544,
         GLOWSTONE => 0xffce65,
+        COBBLE | STONE_BRICKS => 0x929498,
+        BRICKS => 0xaf5642,
+        BOOKSHELF => 0x94613c,
+        IRON_BLOCK => 0xd7dfe3,
+        GOLD_BLOCK => 0xffce32,
         WOOD | LOG_X | LOG_Z => 0x8c5141,
         BLOOM => 0xff95bc,
         LEAF => 0x328565,
@@ -270,7 +275,11 @@ impl Gl {
             .expect("GL shader compilation")
         };
 
-        let texture = Texture2D::from_rgba8(pixels.side, pixels.side, &pixels.rgba);
+        let texture = Texture2D::from_rgba8(
+            crate::assets::WIDTH as u16,
+            crate::assets::HEIGHT as u16,
+            &pixels.rgba,
+        );
         texture.set_filter(FilterMode::Nearest);
         let gl = Self {
             atlas: texture,

@@ -7,6 +7,7 @@ mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod graphics;
 mod hud;
+mod inventory;
 mod lighting;
 mod models;
 mod player;
@@ -18,7 +19,7 @@ use player::Player;
 use render::{Gl, Scene, relative};
 use rustyfyx_client::ClientWorld;
 use rustyfyx_world::{ChunkKey, View};
-use terrain::{Landscape, PALETTE};
+use terrain::Landscape;
 
 fn window() -> macroquad::conf::Conf {
     macroquad::conf::Conf {
@@ -39,6 +40,9 @@ struct Input {
     down: std::collections::HashSet<KeyCode>,
     pressed: std::collections::HashSet<KeyCode>,
     delta: Vec2,
+    viewport: Vec2,
+    pointer: Option<Vec2>,
+    middle: bool,
     left: bool,
     right: bool,
     wheel: f32,
@@ -60,8 +64,7 @@ struct Game {
     client: ClientWorld,
     locked: bool,
     help: bool,
-    slot: usize,
-    lamp: bool,
+    inventory: inventory::Inventory,
     night: bool,
     hide_ui: bool,
     swing: f32,
@@ -88,8 +91,7 @@ impl Game {
             client: ClientWorld::default(),
             locked: false,
             help: false,
-            slot: 0,
-            lamp: false,
+            inventory: inventory::Inventory::load(),
             night: false,
             hide_ui: false,
             swing: 0.,
@@ -105,24 +107,24 @@ impl Game {
             graphics: graphics::Settings::new(api),
         }
     }
-    fn item(&self, i: usize) -> u32 {
-        if i == 8 && self.lamp {
-            terrain::GLOWSTONE
-        } else {
-            PALETTE[i]
-        }
-    }
     fn eye(&self) -> Vec3 {
         relative(self.player.base, self.scene.anchor) + self.player.sub
     }
     fn update(&mut self, input: &Input, dt: f32) {
         let dt = dt.clamp(0., 0.08);
         #[cfg(not(target_arch = "wasm32"))]
-        if self.graphics.handle(input) {
+        if self.inventory.menu.is_none() && self.graphics.handle(input) {
             self.locked = false;
             return;
         }
-        let before = self.item(self.slot);
+        if self.inventory.browse(input, &mut self.locked) {
+            self.inventory.flush();
+            self.target = None;
+            self.highlight = 1.6;
+            self.swing = 0.;
+            return;
+        }
+        let before = self.inventory.held();
         self.swing = (self.swing - dt / 0.30).max(0.);
         self.highlight = (self.highlight - dt).max(0.);
         if input.key(KeyCode::F1) {
@@ -156,35 +158,6 @@ impl Game {
         if input.key(KeyCode::R) {
             self.player = self.spawn;
             self.spawning = true;
-        }
-        let keys = [
-            KeyCode::Key1,
-            KeyCode::Key2,
-            KeyCode::Key3,
-            KeyCode::Key4,
-            KeyCode::Key5,
-            KeyCode::Key6,
-            KeyCode::Key7,
-            KeyCode::Key8,
-            KeyCode::Key9,
-        ];
-        if let Some(i) = keys.into_iter().position(|k| input.key(k)) {
-            self.slot = i;
-            if i == 8 {
-                self.lamp = false;
-            }
-        }
-        if input.key(KeyCode::G) {
-            self.lamp = !(self.lamp && self.slot == 8);
-            self.slot = 8;
-        }
-        let wheel = input.wheel;
-        if wheel != 0. {
-            self.slot = (self.slot as i32 - wheel.signum() as i32).rem_euclid(PALETTE.len() as i32)
-                as usize;
-        }
-        if self.item(self.slot) != before {
-            self.highlight = 1.6;
         }
         let moving = self.locked
             && [KeyCode::W, KeyCode::S, KeyCode::A, KeyCode::D]
@@ -241,11 +214,20 @@ impl Game {
             }
         }
         let mut target = self.player.target(self.client.world());
-        if let Some(hit) = target.filter(|_| self.locked && edit) {
+        let picking = self.locked && edit && (input.middle || input.key(KeyCode::P));
+        let picked = target
+            .filter(|_| picking)
+            .map(|h| self.client.world().state(h.cell));
+        self.inventory.play(input, picked);
+        self.inventory.flush();
+        if self.inventory.held() != before || picked.is_some() {
+            self.highlight = 1.6;
+        }
+        if let Some(hit) = target.filter(|_| self.locked && edit && !picking) {
             let change = if click {
                 Some((hit.cell, 0))
             } else if input.right {
-                hit.placement(self.client.world(), self.item(self.slot))
+                hit.placement(self.client.world(), self.inventory.held())
                     .filter(|&(p, id)| !self.player.overlaps(p, id))
             } else {
                 None
@@ -333,6 +315,9 @@ async fn gl_game() {
             down: get_keys_down(),
             pressed: get_keys_pressed(),
             delta: now - mouse,
+            pointer: Some(now),
+            viewport: vec2(screen_width(), screen_height()),
+            middle: is_mouse_button_pressed(MouseButton::Middle),
             left: is_mouse_button_pressed(MouseButton::Left),
             right: is_mouse_button_pressed(MouseButton::Right),
             wheel: mouse_wheel().1,

@@ -54,14 +54,13 @@ impl Pipelines {
         format: w::TextureFormat,
         atlas: &crate::assets::Atlas,
     ) -> Self {
-        let side = u32::from(atlas.side);
         let texture = device.create_texture_with_data(
             queue,
             &w::TextureDescriptor {
                 label: Some("Block atlas"),
                 size: w::Extent3d {
-                    width: side,
-                    height: side,
+                    width: crate::assets::WIDTH,
+                    height: crate::assets::HEIGHT,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,

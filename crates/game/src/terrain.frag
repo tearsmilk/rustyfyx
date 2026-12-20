@@ -32,12 +32,12 @@ void main(){
         base+=vec3(.38,.23,.13)*pow(max(0.,dot(normalize(relative.xz),normalize(vec2(-.84,-.61)))),22.);
     }
     vec3 rgb=base*mix(vec3(.86,.95,1.08),vec3(1.,1.,1.),smoothstep(.5,.96,shade))+grain*(1.-smoothstep(8.,34.,dist));
-    // 8 x 8 atlas, nearest sampling. Transparent slots keep the demo material.
+    // 8 x 9 atlas, nearest sampling. Transparent slots keep the demo material.
     float slot=floor(packedState/32.);
-    if(abs(kind-7.)<.1) slot=32.+mod(floor(Eye.w*10.),32.);
+    if(abs(kind-7.)<.1) slot=40.+mod(floor(Eye.w*10.),32.);
     vec2 faceUV=uv;
     vec2 cellIndex=vec2(mod(slot,8.),floor(slot/8.));
-    vec4 texel=sampleBlock((cellIndex+clamp(faceUV,.001,.999))/8.);
+    vec4 texel=sampleBlock((cellIndex+clamp(faceUV,.001,.999))/vec2(8.,9.));
     if(texel.a>.0) rgb=texel.rgb*shade;
     float sky=brightness(info.z);
     float block=brightness(info.w);
