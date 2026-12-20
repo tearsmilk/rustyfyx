@@ -114,7 +114,14 @@ fn name(id: u32) -> &'static str {
 
 // One model and one set of UV coordinates for the hotbar and first-person view.
 // The hand uses a different view angle, plus the 26.3 square-root swing phase.
-fn item(canvas: &mut impl Canvas, game: &Game, id: u32, center: Vec2, size: f32, held: bool) {
+pub(crate) fn item(
+    canvas: &mut impl Canvas,
+    game: &Game,
+    id: u32,
+    center: Vec2,
+    size: f32,
+    held: bool,
+) {
     let shift = if id == SLAB { 0.25 } else { 0. };
     let t = 1. - game.swing;
     let phase = std::f32::consts::PI * t.sqrt();
@@ -334,6 +341,10 @@ fn browser<C: Canvas>(canvas: &mut C, game: &Game, menu: &crate::inventory::Menu
 }
 
 pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::menu::draw::screen(canvas, game, vec2(w, h)) {
+        return;
+    }
     let player = &game.player;
     let (slot, focus, stats, error) = (
         game.inventory.selected,
@@ -502,7 +513,10 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
             "WASD move    Shift fast    R home".into(),
             "F fly/walk    Space up/jump    Q down".into(),
             "LMB remove    RMB place    1-9 material".into(),
+            #[cfg(target_arch = "wasm32")]
             "Esc release    H help    F1 HUD".into(),
+            #[cfg(not(target_arch = "wasm32"))]
+            "Esc menu    H help    F1 HUD".into(),
             #[cfg(not(target_arch = "wasm32"))]
             format!("F4 graphics    {}", game.graphics.active.label()),
         ];

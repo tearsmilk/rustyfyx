@@ -9,10 +9,14 @@ mod graphics;
 mod hud;
 mod inventory;
 mod lighting;
+#[cfg(not(target_arch = "wasm32"))]
+mod menu;
 mod models;
 mod player;
 mod render;
 mod terrain;
+#[cfg(not(target_arch = "wasm32"))]
+mod worlds;
 
 use macroquad::prelude::*;
 use player::Player;
@@ -24,7 +28,7 @@ use terrain::Landscape;
 fn window() -> macroquad::conf::Conf {
     macroquad::conf::Conf {
         miniquad_conf: Conf {
-            window_title: "Rustyfyx  /  Blossom Valley  /  OpenGL".into(),
+            window_title: "Rustyfyx  /  OpenGL".into(),
             window_width: 1152,
             window_height: 720,
             ..Default::default()
@@ -40,6 +44,8 @@ struct Input {
     down: std::collections::HashSet<KeyCode>,
     pressed: std::collections::HashSet<KeyCode>,
     delta: Vec2,
+    #[cfg(not(target_arch = "wasm32"))]
+    text: String,
     viewport: Vec2,
     pointer: Option<Vec2>,
     middle: bool,
@@ -78,6 +84,8 @@ struct Game {
     target: Option<Vec4>,
     #[cfg(not(target_arch = "wasm32"))]
     graphics: graphics::Settings,
+    #[cfg(not(target_arch = "wasm32"))]
+    menu: menu::Menu,
 }
 impl Game {
     fn new(models: models::Models, #[cfg(not(target_arch = "wasm32"))] api: graphics::Api) -> Self {
@@ -105,6 +113,8 @@ impl Game {
             target: None,
             #[cfg(not(target_arch = "wasm32"))]
             graphics: graphics::Settings::new(api),
+            #[cfg(not(target_arch = "wasm32"))]
+            menu: menu::Menu::new(),
         }
     }
     fn eye(&self) -> Vec3 {
@@ -112,6 +122,10 @@ impl Game {
     }
     fn update(&mut self, input: &Input, dt: f32) {
         let dt = dt.clamp(0., 0.08);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.inventory.menu.is_none() && !self.graphics.open && self.handle_menu(input, dt) {
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.inventory.menu.is_none() && self.graphics.handle(input) {
             self.locked = false;
@@ -137,8 +151,14 @@ impl Game {
         } else if !self.locked && click {
             self.locked = true;
         } else if self.locked {
-            self.player.yaw += input.delta.x * 0.0026;
-            self.player.pitch -= input.delta.y * 0.0026;
+            let sensitivity = 0.0026;
+            #[cfg(not(target_arch = "wasm32"))]
+            let sensitivity = sensitivity * self.menu.options.sensitivity as f32 / 100.;
+            let dy = input.delta.y;
+            #[cfg(not(target_arch = "wasm32"))]
+            let dy = if self.menu.options.invert { -dy } else { dy };
+            self.player.yaw += input.delta.x * sensitivity;
+            self.player.pitch -= dy * sensitivity;
         }
         self.loading_error = false;
         if input.key(KeyCode::H) {
@@ -163,6 +183,8 @@ impl Game {
             && [KeyCode::W, KeyCode::S, KeyCode::A, KeyCode::D]
                 .into_iter()
                 .any(|key| input.down.contains(&key));
+        #[cfg(not(target_arch = "wasm32"))]
+        let moving = moving && self.menu.options.bob;
         let amplitude = if moving {
             if self.player.flying { 0.35 } else { 1. }
         } else {
@@ -252,7 +274,11 @@ impl Game {
 }
 impl Drop for Game {
     fn drop(&mut self) {
-        if let Err(e) = self.client.flush(&mut self.store) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = self.save_level();
+        #[cfg(target_arch = "wasm32")]
+        let result = self.client.flush(&mut self.store);
+        if let Err(e) = result {
             eprintln!("Save failed: {e}");
         }
     }
@@ -312,6 +338,8 @@ async fn gl_game() {
     while !is_quit_requested() {
         let now: Vec2 = mouse_position().into();
         let input = Input {
+            #[cfg(not(target_arch = "wasm32"))]
+            text: std::iter::from_fn(get_char_pressed).collect(),
             down: get_keys_down(),
             pressed: get_keys_pressed(),
             delta: now - mouse,
@@ -325,6 +353,10 @@ async fn gl_game() {
         mouse = now;
         let was_locked = game.locked;
         game.update(&input, get_frame_time());
+        #[cfg(not(target_arch = "wasm32"))]
+        if game.menu.quit {
+            break;
+        }
         if game.locked != was_locked {
             set_cursor_grab(game.locked);
             show_mouse(!game.locked);

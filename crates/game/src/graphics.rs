@@ -82,6 +82,9 @@ impl Api {
             }
         }
     }
+    pub fn save_preference(self) -> io::Result<()> {
+        self.save(Path::new(PATH))
+    }
     fn save(self, path: &Path) -> io::Result<()> {
         fs::write(path, format!("{}\n", self.value()))
     }
@@ -146,7 +149,10 @@ impl Settings {
             .unwrap_or(0);
         for key in &input.pressed {
             match key {
-                KeyCode::Escape => self.open = false,
+                KeyCode::Escape => {
+                    self.open = false;
+                    self.selected = Api::load();
+                }
                 KeyCode::Up => self.selected = options[(i + options.len() - 1) % options.len()],
                 KeyCode::Down => self.selected = options[(i + 1) % options.len()],
                 KeyCode::Enter => {

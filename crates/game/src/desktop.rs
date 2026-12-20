@@ -24,6 +24,8 @@ impl std::fmt::Display for Failure {
 
 fn key(k: K) -> Option<Key> {
     Some(match k {
+        K::Backspace => Key::Backspace,
+        K::Tab => Key::Tab,
         K::KeyE => Key::E,
         K::KeyP => Key::P,
         K::KeyW => Key::W,
@@ -83,7 +85,7 @@ impl Client {
             events
                 .create_window(
                     Window::default_attributes()
-                        .with_title(format!("Rustyfyx  /  Blossom Valley  /  {}", api.label()))
+                        .with_title(format!("Rustyfyx  /  {}", api.label()))
                         .with_inner_size(initial_size)
                         .with_visible(false),
                 )
@@ -142,6 +144,7 @@ impl Client {
             self.capture(self.game.locked);
         }
         self.input.pressed.clear();
+        self.input.text.clear();
         self.input.middle = false;
         self.input.left = false;
         self.input.right = false;
@@ -205,10 +208,15 @@ impl ApplicationHandler for Application {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if event.state.is_pressed() {
+                    if let Some(text) = event.text.as_deref() {
+                        input.text.push_str(text);
+                    }
+                }
                 if let PhysicalKey::Code(k) = event.physical_key {
                     if let Some(code) = key(k) {
                         if event.state.is_pressed() {
-                            if input.down.insert(code) {
+                            if input.down.insert(code) || code == Key::Backspace {
                                 input.pressed.insert(code);
                             }
                         } else {
@@ -240,6 +248,8 @@ impl ApplicationHandler for Application {
             WindowEvent::RedrawRequested => {
                 if let Err(e) = client.redraw() {
                     self.result = Err(Failure::Running(e));
+                    events.exit();
+                } else if client.game.menu.quit {
                     events.exit();
                 }
             }

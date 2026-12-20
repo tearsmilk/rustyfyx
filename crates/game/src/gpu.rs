@@ -3,7 +3,6 @@ use crate::{
     Game,
     graphics::Api,
     hud::{self, Canvas},
-    render::FOV,
 };
 use macroquad::prelude::{Color, Mat4, Mesh, Vec2, Vec3};
 use std::{collections::HashMap, sync::Arc};
@@ -411,12 +410,12 @@ impl Gpu {
         let eye = game.eye();
         let p = &game.player;
         let dir = p.direction();
-        let clip = Mat4::perspective_rh(FOV, aspect, 0.035, 130.)
+        let clip = Mat4::perspective_rh(game.scene.fov, aspect, 0.035, 130.)
             * Mat4::look_at_rh(eye, eye + dir, Vec3::Y);
         let mut frame = [0f32; 32];
         frame[..16].copy_from_slice(&clip.to_cols_array());
         frame[16..20].copy_from_slice(&eye.extend(seconds).to_array());
-        frame[20..24].copy_from_slice(&[p.yaw, p.pitch, aspect, (FOV * 0.5).tan()]);
+        frame[20..24].copy_from_slice(&[p.yaw, p.pitch, aspect, (game.scene.fov * 0.5).tan()]);
         frame[24..28].copy_from_slice(&game.target.unwrap_or_default().to_array());
         frame[28..30].copy_from_slice(&[width, height]);
         frame[30] = game.scene.day;

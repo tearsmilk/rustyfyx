@@ -231,6 +231,7 @@ pub struct Scene {
     pub models: Models,
     pub light: Option<Lighting>,
     pub day: f32,
+    pub fov: f32,
     pub anchor: Position,
     pub meshes: BTreeMap<ChunkKey, Batch>,
     revision: u64,
@@ -332,6 +333,7 @@ impl Scene {
             models,
             light: None,
             day: 1.,
+            fov: FOV,
             meshes: BTreeMap::new(),
             revision: 0,
         }
@@ -378,7 +380,7 @@ impl Scene {
         dir: Vec3,
         aspect: f32,
     ) -> impl Iterator<Item = (ChunkKey, &Batch)> {
-        let frustum = crate::frustum::Frustum::new(dir, aspect);
+        let frustum = crate::frustum::Frustum::new(dir, aspect, self.fov);
         self.meshes.iter().filter_map(move |(k, batch)| {
             let min = relative(k.origin(), self.anchor) - eye;
             let center = min + Vec3::splat(8.);
@@ -395,7 +397,7 @@ impl Gl {
         self.land.set_uniform("Sun", sun);
         let aspect = screen_width() / screen_height().max(1.);
         self.sky
-            .set_uniform("Look", vec4(yaw, pitch, aspect, (FOV * 0.5).tan()));
+            .set_uniform("Look", vec4(yaw, pitch, aspect, (scene.fov * 0.5).tan()));
         gl_use_material(&self.sky);
         draw_rectangle(0., 0., screen_width(), screen_height(), WHITE);
         gl_use_default_material();
@@ -403,7 +405,7 @@ impl Gl {
             position: eye,
             target: eye + dir,
             up: Vec3::Y,
-            fovy: FOV,
+            fovy: scene.fov,
             z_near: 0.035,
             z_far: 130.,
             ..Default::default()

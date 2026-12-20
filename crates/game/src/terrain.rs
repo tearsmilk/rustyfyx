@@ -73,21 +73,38 @@ pub fn hash(x: i64, z: i64) -> u32 {
 
 pub struct Landscape {
     noise: Simplex2,
+    salt: i64,
+    flat: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    disk: rustyfyx_client::DirectoryStore,
+    disk: Option<rustyfyx_client::DirectoryStore>,
 }
 impl Landscape {
     pub fn new(path: &str) -> Self {
+        Self::seeded(path, 263, false)
+    }
+    pub fn seeded(path: impl Into<std::path::PathBuf>, seed: i64, flat: bool) -> Self {
         #[cfg(target_arch = "wasm32")]
         let _ = path;
         Self {
-            noise: Simplex2::new(&mut LegacyRandom::new(263)),
+            noise: Simplex2::new(&mut LegacyRandom::new(seed)),
+            salt: seed ^ 263,
+            flat,
             #[cfg(not(target_arch = "wasm32"))]
-            disk: rustyfyx_client::DirectoryStore::new(path),
+            disk: Some(rustyfyx_client::DirectoryStore::new(path)),
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn preview() -> Self {
+        let mut store = Self::new("");
+        store.disk = None;
+        store
+    }
+
     pub fn height(&self, x: i64, z: i64) -> i64 {
+        if self.flat {
+            return 8;
+        }
         // Keep sub-block variation for very distant addresses.
         let x = x.rem_euclid(1 << 24);
         let z = z.rem_euclid(1 << 24);
@@ -142,11 +159,14 @@ impl Landscape {
                 }
             }
         }
+        if self.flat {
+            return (chunk.occupied() > 0).then_some(chunk);
+        }
         // Tree roots are determined by global cells, including roots across a seam.
         let cells = |a: i64| a.saturating_sub(4).div_euclid(8)..=a.saturating_add(19).div_euclid(8);
         for gx in cells(ox) {
             for gz in cells(oz) {
-                let r = hash(gx, gz);
+                let r = hash(gx ^ self.salt, gz ^ self.salt.rotate_left(29));
                 let x = gx * 8 + 2 + i64::from(r % 4);
                 let z = gz * 8 + 2 + i64::from((r >> 3) % 4);
                 if r % 7 < 2 || ((2..=13).contains(&x) && (-3..=21).contains(&z)) {
@@ -237,7 +257,10 @@ fn plant(c: &mut Chunk, [x, y, z]: [i64; 3], pink: bool, height: i64) {
 impl ChunkStore for Landscape {
     fn read(&mut self, key: ChunkKey) -> io::Result<Option<Chunk>> {
         #[cfg(not(target_arch = "wasm32"))]
-        let saved = self.disk.read(key)?;
+        let saved = match &mut self.disk {
+            Some(disk) => disk.read(key)?,
+            None => None,
+        };
         #[cfg(target_arch = "wasm32")]
         let saved = web::read(key)?;
         Ok(saved.or_else(|| self.generate(key)))
@@ -252,7 +275,11 @@ impl ChunkStore for Landscape {
             &empty
         };
         #[cfg(not(target_arch = "wasm32"))]
-        return self.disk.write(key, Some(saved));
+        return self
+            .disk
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Read-only preview"))?
+            .write(key, Some(saved));
         #[cfg(target_arch = "wasm32")]
         web::write(saved)
     }
@@ -347,6 +374,38 @@ mod tests {
         assert_eq!(saved, t.generate(a).unwrap().encode());
         for v in [i64::MAX, i64::MIN] {
             let _ = t.generate(ChunkKey::of([v, 0, v]));
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod seeded_tests {
+    use super::*;
+    #[test]
+    fn seed_controls_valley_but_flat_has_no_trees_or_hills() {
+        let sample = |t: Landscape| {
+            (-4..=4)
+                .map(|x| t.generate(ChunkKey::of([x * 16, 0, 0])).map(|c| c.encode()))
+                .collect::<Vec<_>>()
+        };
+        let old = sample(Landscape::new("unused"));
+        assert_eq!(
+            old,
+            sample(Landscape::seeded(
+                "other",
+                crate::worlds::LEGACY_SEED,
+                false
+            ))
+        );
+        let a = sample(Landscape::seeded("first", -42, false));
+        assert_ne!(old, a);
+        assert_eq!(a, sample(Landscape::seeded("second", -42, false)));
+        let flat = Landscape::seeded("unused", 0, true);
+        for x in [-32, 0, 16] {
+            let chunk = flat.generate(ChunkKey::of([x, 0, 0])).unwrap();
+            assert_eq!(chunk.occupied(), 16 * 16 * 9);
+            assert_eq!(chunk.get(LocalPos::of([x, 8, 0])), GRASS);
+            assert!(flat.generate(ChunkKey::of([x, 16, 0])).is_none());
         }
     }
 }
