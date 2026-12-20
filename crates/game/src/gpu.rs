@@ -324,7 +324,11 @@ pub struct Gpu {
     ui_buffer: w::Buffer,
 }
 impl Gpu {
-    pub async fn new(window: Arc<Window>, api: Api) -> Result<Self, String> {
+    pub async fn new(
+        window: Arc<Window>,
+        api: Api,
+        atlas: &crate::assets::Atlas,
+    ) -> Result<Self, String> {
         let size = window.inner_size();
         let backends = match api {
             Api::Metal => w::Backends::METAL,
@@ -374,12 +378,7 @@ impl Gpu {
         device.push_error_scope(w::ErrorFilter::Validation);
         surface.configure(&device, &config);
         let depth = Self::depth(&device, &config);
-        let passes = Pipelines::new(
-            &device,
-            &queue,
-            config.format,
-            &crate::assets::Atlas::load(),
-        );
+        let passes = Pipelines::new(&device, &queue, config.format, atlas);
         if let Some(e) = device.pop_error_scope().await {
             return Err(e.to_string());
         }
@@ -445,7 +444,7 @@ impl Gpu {
         frame[..16].copy_from_slice(&clip.to_cols_array());
         frame[16..20].copy_from_slice(&eye.extend(seconds).to_array());
         frame[20..24].copy_from_slice(&[p.yaw, p.pitch, aspect, (FOV * 0.5).tan()]);
-        frame[24..27].copy_from_slice(&game.target.unwrap_or_default().to_array());
+        frame[24..28].copy_from_slice(&game.target.unwrap_or_default().to_array());
         frame[28..30].copy_from_slice(&[width, height]);
         let pipes = &self.passes;
         self.queue

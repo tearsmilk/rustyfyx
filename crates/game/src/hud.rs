@@ -51,35 +51,28 @@ impl Canvas for GlCanvas<'_> {
     }
 }
 
-fn icon(canvas: &mut impl Canvas, center: Vec2, r: f32, id: u32) {
-    let c = swatch(id);
-    let top_tile = if id == crate::terrain::WOOD {
-        10
-    } else {
-        id - 1
-    };
-    let side_tile = if id == crate::terrain::GRASS {
-        9
-    } else {
-        id - 1
-    };
-    let pt = |x, y| center + vec2(x, y) * r;
-    let mut face = |[a, b, d, e]: [Vec2; 4], slot: u32, light: f32| {
-        let color = tint(c, light);
-        canvas.triangle(a, b, d, color);
-        canvas.triangle(a, d, e, color);
-        let cell = vec2((slot % 8) as f32, (slot / 8) as f32);
-        let uv = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]
+fn icon(canvas: &mut impl Canvas, center: Vec2, r: f32, id: u32, game: &Game) {
+    let shift = if id == crate::terrain::SLAB { 0.25 } else { 0. };
+    for face in game.scene.models.faces(id, [0; 3]) {
+        let light = match face.normal {
+            IVec3::Y => 1.12,
+            IVec3::NEG_Z => 0.85,
+            IVec3::X => 0.64,
+            _ => continue,
+        };
+        let points = face
+            .points
+            .map(|p| center + vec2(p.x + p.z - 1., (p.x - p.z) * 0.53 + 0.54 - p.y - shift) * r);
+        let [a, b, c, d] = points;
+        let color = tint(swatch(id), light);
+        canvas.triangle(a, b, c, color);
+        canvas.triangle(a, c, d, color);
+        let cell = vec2((face.slot % 8) as f32, (face.slot / 8) as f32);
+        let uv = face
+            .uv
             .map(|p| (cell + p * 0.998 + Vec2::splat(0.001)) / 8.);
-        canvas.tile([a, b, d, e], uv, light.min(1.));
-    };
-    let l = pt(-1., -0.46);
-    let top = pt(0., -1.);
-    let right = pt(1., -0.46);
-    let m = pt(0., 0.07);
-    face([l, top, right, m], top_tile, 1.12);
-    face([l, m, pt(0., 1.1), pt(-1., 0.56)], side_tile, 0.85);
-    face([m, right, pt(1., 0.56), pt(0., 1.1)], side_tile, 0.64);
+        canvas.tile(points, uv, light.min(1.));
+    }
 }
 pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
     let player = &game.player;
@@ -148,10 +141,11 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
         canvas.rect(cx - 8., cy - width / 2., 16., width, col);
         canvas.rect(cx - width / 2., cy - 8., width, 16., col);
     }
-    let size = (w / 8.).min(49.).floor();
-    let left = cx - 3. * size;
+    let size = (w / (PALETTE.len() + 1) as f32).min(49.).floor();
+    let bar = size * PALETTE.len() as f32;
+    let left = cx - bar * 0.5;
     let bottom = h - 20. - size;
-    canvas.rect(left - 4., bottom - 4., size * 6. + 8., size + 8., ink);
+    canvas.rect(left - 4., bottom - 4., bar + 8., size + 8., ink);
     for (i, &id) in PALETTE.iter().enumerate() {
         let x = left + i as f32 * size;
         if i == slot {
@@ -171,6 +165,7 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
             vec2(x + size * 0.53, bottom + size * 0.54),
             size * 0.265,
             id,
+            game,
         );
         canvas.text(
             &(i + 1).to_string(),
@@ -204,7 +199,7 @@ pub fn draw(canvas: &mut impl Canvas, game: &Game, w: f32, h: f32, fps: i32) {
             format!("XYZ    {x}   {y}   {z}"),
             "WASD move    Shift fast    R home".into(),
             "F fly/walk    Space up/jump    Q down".into(),
-            "LMB remove    RMB place    1-6 material".into(),
+            "LMB remove    RMB place    1-9 material".into(),
             "Esc release    H hide help".into(),
             #[cfg(not(target_arch = "wasm32"))]
             format!("F4 graphics    {}", game.graphics.active.label()),

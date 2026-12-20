@@ -1,4 +1,4 @@
-use crate::terrain::*;
+use crate::{models::Models, terrain::*};
 use macroquad::prelude::*;
 use rustyfyx_world::{ChunkKey, Position, VOLUME, View, World};
 use std::collections::BTreeMap;
@@ -37,7 +37,9 @@ pub fn swatch(kind: u32) -> Color {
     Color::from_hex(match kind {
         GRASS => 0x96c756,
         STONE => 0x96939e,
-        WOOD => 0x8c5141,
+        PLANKS | SLAB | SLAB_TOP | SLAB_DOUBLE => 0xc3975f,
+        TABLE => 0xb37544,
+        WOOD | LOG_X | LOG_Z => 0x8c5141,
         BLOOM => 0xff95bc,
         LEAF => 0x328565,
         SAND => 0xf2d098,
@@ -56,20 +58,52 @@ pub fn relative(p: Position, origin: Position) -> Vec3 {
     }))
 }
 
-fn mesh(world: &World, key: ChunkKey, anchor: Position) -> Vec<Mesh> {
+fn adjacent(p: Position, dir: IVec3) -> Option<Position> {
+    Some([
+        p[0].checked_add(i64::from(dir.x))?,
+        p[1].checked_add(i64::from(dir.y))?,
+        p[2].checked_add(i64::from(dir.z))?,
+    ])
+}
+
+fn covered(models: &Models, w: &World, p: Position, id: u32, dir: IVec3) -> bool {
+    let Some(next) = adjacent(p, dir) else {
+        return false;
+    };
+    let other = w.state(next);
+    if models.opaque(other) {
+        return true;
+    }
+    match other {
+        SLAB => dir.y == 1 || (dir.y == 0 && id == SLAB),
+        SLAB_TOP => dir.y == -1 || (dir.y == 0 && id == SLAB_TOP),
+        _ => false,
+    }
+}
+
+fn mesh(
+    world: &World,
+    key: ChunkKey,
+    anchor: Position,
+    models: &Models,
+    sealed: &mut BTreeMap<ChunkKey, bool>,
+) -> Vec<Mesh> {
     let Some(c) = world.chunk(key) else {
         return vec![];
     };
-    // A fully buried cube cannot contribute a face.
-    if c.occupied() == VOLUME
-        && (0..3).all(|axis| {
-            [-1, 1].iter().all(|d| {
-                let mut xyz = key.xyz();
-                xyz[axis] += d;
-                ChunkKey::new(xyz)
-                    .and_then(|k| world.chunk(k))
-                    .is_some_and(|c| c.occupied() == VOLUME)
+    // Occupied slabs need not seal a section. Cache the shape check for neighbors.
+    let mut full = |k| {
+        *sealed.entry(k).or_insert_with(|| {
+            world.chunk(k).is_some_and(|chunk| {
+                chunk.occupied() == VOLUME && chunk.states().all(|id| models.opaque(id))
             })
+        })
+    };
+    if full(key)
+        && crate::models::DIRS.iter().all(|&d| {
+            adjacent(key.xyz(), d)
+                .and_then(ChunkKey::new)
+                .is_some_and(&mut full)
         })
     {
         return vec![];
@@ -82,20 +116,23 @@ fn mesh(world: &World, key: ChunkKey, anchor: Position) -> Vec<Mesh> {
     };
     let mut batch = empty();
     for p in c.voxels() {
-        for quad in world.faces(p) {
+        let id = world.state(p);
+        for face in models.faces(id, p) {
+            if face
+                .cull
+                .is_some_and(|dir| covered(models, world, p, id, dir))
+            {
+                continue;
+            }
             if batch.vertices.len() >= 16000 {
                 list.push(batch);
                 batch = empty();
             }
-            let id = world.state(p);
-            let points = quad.map(|q| {
-                Vec3::from_array(std::array::from_fn(|i| {
-                    (q[i] - i128::from(anchor[i])) as f32
-                }))
-            });
-            let n = (points[1] - points[0]).cross(points[3] - points[0]);
+            let n = face.normal.as_vec3();
             let seed = hash(p[0] ^ p[1].wrapping_mul(17), p[2]) as f32 / u32::MAX as f32;
-            let daylight = if n.y > 0.5 {
+            let daylight = if !face.shade {
+                1.
+            } else if n.y > 0.5 {
                 1.05
             } else if n.y < -0.5 {
                 0.51
@@ -120,7 +157,7 @@ fn mesh(world: &World, key: ChunkKey, anchor: Position) -> Vec<Mesh> {
                 shade *= 0.76;
             }
             let base = batch.vertices.len() as u16;
-            for (j, point) in points.into_iter().enumerate() {
+            for (j, local) in face.points.into_iter().enumerate() {
                 let axis = if n.x != 0. {
                     0
                 } else if n.y != 0. {
@@ -134,34 +171,24 @@ fn mesh(world: &World, key: ChunkKey, anchor: Position) -> Vec<Mesh> {
                 let mut both = a;
                 let u = (axis + 1) % 3;
                 let v = (axis + 2) % 3;
-                a[u] = if quad[j][u] == i128::from(p[u]) {
-                    -1
-                } else {
-                    1
-                };
-                b[v] = if quad[j][v] == i128::from(p[v]) {
-                    -1
-                } else {
-                    1
-                };
+                a[u] = if local[u] < 0.5 { -1 } else { 1 };
+                b[v] = if local[v] < 0.5 { -1 } else { 1 };
                 both[u] = a[u];
                 both[v] = b[v];
-                let neighbor =
-                    |d: Position| world.solid(std::array::from_fn(|i| p[i].saturating_add(d[i])));
+                let neighbor = |d: Position| {
+                    models.opaque(world.state(std::array::from_fn(|i| p[i].saturating_add(d[i]))))
+                };
                 let occlusion = if id == WATER {
                     0
                 } else {
                     u8::from(neighbor(a)) + u8::from(neighbor(b)) + u8::from(neighbor(both))
                 };
                 let light = shade * (1. - 0.105 * f32::from(occlusion));
-                let local = point - relative(p, anchor);
-                let uv = match axis {
-                    0 => vec2(if n.x > 0. { 1. - local.z } else { local.z }, local.y),
-                    1 => vec2(local.x, local.z),
-                    _ => vec2(if n.z < 0. { 1. - local.x } else { local.x }, local.y),
-                };
-                let mut vert = Vertex::new2(point, uv, tint(swatch(id), light));
-                vert.normal = vec4(id as f32, seed, n.y, light);
+                let point = relative(p, anchor) + local;
+                let mut vert = Vertex::new2(point, face.uv[j], tint(swatch(id), light));
+                // Integer components are constant across each quad. See terrain.frag.
+                let packed = (id.min(31) + 32 * face.slot) as f32;
+                vert.normal = vec4(packed, seed, n.y, light);
                 batch.vertices.push(vert);
             }
             batch
@@ -176,6 +203,7 @@ fn mesh(world: &World, key: ChunkKey, anchor: Position) -> Vec<Mesh> {
 }
 
 pub struct Scene {
+    pub models: Models,
     pub anchor: Position,
     pub meshes: BTreeMap<ChunkKey, Batch>,
     revision: u64,
@@ -192,7 +220,7 @@ pub struct Gl {
     pub atlas: Texture2D,
 }
 impl Gl {
-    pub fn new() -> Self {
+    pub fn new(pixels: &crate::assets::Atlas) -> Self {
         let material = |vertex, fragment, name, depth| {
             load_material(
                 ShaderSource::Glsl { vertex, fragment },
@@ -216,7 +244,7 @@ impl Gl {
             )
             .expect("GL shader compilation")
         };
-        let pixels = crate::assets::Atlas::load();
+
         let texture = Texture2D::from_rgba8(pixels.side, pixels.side, &pixels.rgba);
         texture.set_filter(FilterMode::Nearest);
         let gl = Self {
@@ -260,9 +288,10 @@ vec4 sampleBlock(vec2 p){return texture2D(BlockAtlas,p);}
     }
 }
 impl Scene {
-    pub fn new(anchor: Position) -> Self {
+    pub fn new(anchor: Position, models: Models) -> Self {
         Self {
             anchor,
+            models,
             meshes: BTreeMap::new(),
             revision: 0,
         }
@@ -274,12 +303,13 @@ impl Scene {
         }
         let visible = View::new(center, [3, 3, 3]);
         self.meshes.retain(|k, _| visible.contains(*k));
+        let mut sealed = BTreeMap::new();
         for key in visible.keys() {
             if world.chunk(key).is_some() {
                 self.meshes.entry(key).or_insert_with(|| {
                     self.revision += 1;
                     Batch {
-                        parts: mesh(world, key, self.anchor),
+                        parts: mesh(world, key, self.anchor, &self.models, &mut sealed),
                         revision: self.revision,
                     }
                 });
@@ -340,5 +370,29 @@ impl Gl {
             }
         }
         gl_use_default_material();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn slab_at_chunk_seam_preserves_visible_half() {
+        let mut w = World::default();
+        let models = Models::default();
+        let p = [-1, 1i64 << 56, 16];
+        let q = [0, p[1], 16];
+        w.set_state(p, STONE);
+        w.set_state(q, SLAB);
+        assert!(!covered(&models, &w, p, STONE, IVec3::X));
+        assert!(covered(&models, &w, q, SLAB, IVec3::NEG_X));
+        w.set_state(p, SLAB);
+        assert!(covered(&models, &w, p, SLAB, IVec3::X));
+        let parts = mesh(&w, ChunkKey::of(q), p, &models, &mut BTreeMap::new());
+        assert_eq!(parts[0].indices.len(), 30);
+        assert!(parts[0].vertices.iter().all(|v| v.position.y <= 0.5));
+        assert!(parts[0].vertices.iter().any(|v| v.position.y == 0.5));
+        w.set_state(p, SLAB_TOP);
+        assert!(!covered(&models, &w, p, SLAB_TOP, IVec3::X));
     }
 }

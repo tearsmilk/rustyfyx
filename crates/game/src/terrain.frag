@@ -5,14 +5,15 @@ float hash(vec2 p) {
 }
 void main(){
     float dist=length(relative);
-    float kind=info.x;
+    float packedState=floor(info.x+0.5);
+    float kind=mod(packedState,32.);
     vec2 px=floor(uv*12.);
     float tile=floor(info.y*127.+.5);
     vec2 seed=vec2(tile,tile*3.);
     float n=hash(px+seed);
     float grain=(n-.5)*.11+(hash(floor(px*.5)+seed)-.5)*.085;
     vec3 base=tint;
-    if(abs(kind-1.)<.1 && info.z<.5 && px.y<8.+floor(hash(vec2(px.x,3.))*2.))
+    if(abs(kind-1.)<.1 && info.z<.5 && 11.-px.y<8.+floor(hash(vec2(px.x,3.))*2.))
         base=vec3(.53,.323,.203)*info.w;
     if(abs(kind-3.)<.1 && info.z<.5)
         grain+=(hash(vec2(px.x,5.))-.5)*.18;
@@ -25,14 +26,12 @@ void main(){
     }
     vec3 rgb=base*mix(vec3(.86,.95,1.08),vec3(1.,1.,1.),smoothstep(.5,.96,info.w))+grain*(1.-smoothstep(8.,34.,dist));
     // 8 x 8 atlas, nearest sampling. Transparent slots keep the demo material.
-    float slot=floor(kind+0.5)-1.;
-    if(abs(kind-1.)<.1) slot=info.z>.5?0.:(info.z<-.5?11.:9.);
-    if(abs(kind-3.)<.1 && abs(info.z)>.5) slot=10.;
+    float slot=floor(packedState/32.);
     if(abs(kind-7.)<.1) slot=32.+mod(floor(Eye.w*10.),32.);
-    vec2 faceUV=vec2(uv.x,info.z>.5?uv.y:1.-uv.y);
+    vec2 faceUV=uv;
     vec2 cellIndex=vec2(mod(slot,8.),floor(slot/8.));
     vec4 texel=sampleBlock((cellIndex+clamp(faceUV,.001,.999))/8.);
-    if(texel.a>.0 && kind>=.5 && kind<9.5) rgb=texel.rgb*info.w;
+    if(texel.a>.0) rgb=texel.rgb*info.w;
     float fog=smoothstep(14.,50.,dist);
     vec3 haze=mix(vec3(.47,.725,.855),vec3(1.,.876,.716),smoothstep(.52,1.,fog));
     out_color=vec4(mix(rgb,haze,fog),1.);

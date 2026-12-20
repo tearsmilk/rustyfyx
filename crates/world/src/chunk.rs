@@ -43,6 +43,10 @@ impl Chunk {
         self.occupied = self.occupied + usize::from(state != 0) - usize::from(old != 0);
         old
     }
+    /// Includes air, in the same order as the local storage indices.
+    pub fn states(&self) -> impl Iterator<Item = u32> + '_ {
+        self.blocks.values()
+    }
     pub fn voxels(&self) -> impl Iterator<Item = Position> + '_ {
         let n = 64 / self.blocks.bits() as usize;
         self.blocks

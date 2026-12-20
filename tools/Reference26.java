@@ -49,6 +49,13 @@ public class Reference26 {
             }
         }
         result("frustum");
+        for (int i = -4096; i <= 4096; i++) {
+            long seed = net.minecraft.util.Mth.getSeed(i * 7919, i, 31 - i * 8191);
+            for (int weight : new int[]{4, 17, 1073741825}) {
+                add(new net.minecraft.world.level.levelgen.LegacyRandomSource(seed).nextInt(weight));
+            }
+        }
+        result("variants");
         var height = LevelHeightAccessor.create(-64,384);
         for (int i = -4096; i <= 4096; i++) {
             var p = new BlockPos(i * 7919, i, 31 - i * 8191);

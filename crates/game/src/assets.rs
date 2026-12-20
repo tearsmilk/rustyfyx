@@ -1,11 +1,13 @@
 //! Optional client resources. Read members directly and never unpack or run a JAR.
 pub struct Atlas {
+    pub models: crate::models::Models,
     pub side: u16,
     pub rgba: Vec<u8>,
 }
 impl Atlas {
     pub fn empty() -> Self {
         Self {
+            models: Default::default(),
             side: 1,
             rgba: vec![0; 4],
         }
@@ -24,6 +26,7 @@ impl Atlas {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    mod bake;
     use super::Atlas;
     use image::{
         RgbaImage,
@@ -105,21 +108,34 @@ mod native {
 
     // Resolve child overrides first, then aliases against the combined texture table.
     // Cap both walks so cyclic parents and texture references cannot stall startup.
-    fn model<R: Read + Seek>(packs: &mut Pack<R>, block: &str) -> HashMap<String, String> {
-        let mut name = format!("block/{block}");
-        let mut textures = HashMap::new();
+    #[derive(Default)]
+    struct Definition {
+        textures: HashMap<String, String>,
+        elements: Option<Value>,
+    }
+    fn json<R: Read + Seek>(packs: &mut Pack<R>, path: &str) -> Option<Value> {
+        packs.iter_mut().rev().find_map(|pack| {
+            let bytes = entry(pack, path)?;
+            serde_json::from_slice(&bytes).ok()
+        })
+    }
+    fn definition<R: Read + Seek>(packs: &mut Pack<R>, model: &str) -> Definition {
+        let mut name = model.to_owned();
+        let mut data = Definition::default();
         for _ in 0..12 {
             let path = resource(&name, "models", "json");
-            let Some(json): Option<Value> = packs.iter_mut().rev().find_map(|pack| {
-                let bytes = entry(pack, &path)?;
-                serde_json::from_slice(&bytes).ok()
-            }) else {
+            let Some(mut json) = json(packs, &path) else {
                 break;
             };
+            if data.elements.is_none() {
+                data.elements = json.get_mut("elements").map(Value::take);
+            }
             if let Some(fields) = json.get("textures").and_then(Value::as_object) {
                 for (key, value) in fields {
                     if let Some(v) = value.as_str() {
-                        textures.entry(key.clone()).or_insert_with(|| v.to_owned());
+                        data.textures
+                            .entry(key.clone())
+                            .or_insert_with(|| v.to_owned());
                     }
                 }
             }
@@ -128,7 +144,7 @@ mod native {
             };
             name = parent.to_owned();
         }
-        textures
+        data
     }
     fn resolve<'a>(table: &'a HashMap<String, String>, mut key: &'a str) -> Option<&'a str> {
         for _ in 0..16 {
@@ -183,6 +199,7 @@ mod native {
         let mut atlas = RgbaImage::new(GRID * TILE, GRID * TILE);
         let grass = biome(packs, "colormap/grass", [145, 189, 89]);
         let leaves = biome(packs, "colormap/foliage", [119, 171, 47]);
+        let mut slots = HashMap::new();
         let mut loaded = 0;
         // Keep indices in sync with terrain.frag. 32..64 hold water frames.
         for (index, block, key, fallback, color) in [
@@ -197,8 +214,12 @@ mod native {
             (9, "grass_block", "side", "grass_block_side", WHITE),
             (10, "oak_log", "end", "oak_log_top", WHITE),
             (11, "grass_block", "bottom", "dirt", WHITE),
+            (12, "oak_planks", "all", "oak_planks", WHITE),
+            (13, "crafting_table", "up", "crafting_table_top", WHITE),
+            (14, "crafting_table", "north", "crafting_table_front", WHITE),
+            (15, "crafting_table", "east", "crafting_table_side", WHITE),
         ] {
-            let table = model(packs, block);
+            let table = definition(packs, &format!("block/{block}")).textures;
             let fallback = format!("block/{fallback}");
             let name = resolve(&table, key).unwrap_or(&fallback);
             let Some(src) = png(packs, name) else {
@@ -224,6 +245,9 @@ mod native {
                     }
                 }
             }
+            slots
+                .entry(resource(name, "textures", "png"))
+                .or_insert(index);
             put(&mut atlas, index, &pixels);
             loaded += 1;
         }
@@ -234,11 +258,13 @@ mod native {
             }
             loaded += 1;
         }
-        eprintln!("Loaded {loaded}/12 block texture slots");
-        if loaded == 0 {
+        eprintln!("Loaded {loaded}/16 block texture slots");
+        let models = bake::load(packs, &mut atlas, slots);
+        if loaded == 0 && atlas.as_raw().iter().all(|&b| b == 0) {
             return Atlas::empty();
         }
         Atlas {
+            models,
             side: atlas.width() as u16,
             rgba: atlas.into_raw(),
         }
@@ -303,6 +329,50 @@ mod native {
                 br#"{"parent":"block/stone"}"#,
             )])];
             assert_eq!(build(&mut packs).side, 1);
+        }
+
+        #[test]
+        fn blockstate_turns_inherited_element_and_its_cull_direction() {
+            use crate::terrain::{LOG_X, LOG_Z};
+            use macroquad::prelude::{IVec3, vec2};
+            let pack=pack(&[
+                ("assets/minecraft/blockstates/oak_log.json",br#"{"variants":{"axis=x":{"model":"demo:beam","x":90,"y":90},"axis=z":{"model":"demo:beam","x":45}}}"#),
+                ("assets/demo/models/beam.json",br#"{"parent":"demo:parent","textures":{"cap":"demo:tiles"}}"#),
+                ("assets/demo/models/parent.json",br##"{"elements":[{"from":[0,0,0],"to":[16,8,16],"faces":{"up":{"texture":"#cap","uv":[0,0,8,16],"rotation":90,"cullface":"up"}}}]}"##),
+                ("assets/demo/textures/tiles.png",&pixel(99))
+            ]);
+            let atlas = build(&mut vec![pack]);
+            let faces = atlas.models.faces(LOG_X, [0; 3]);
+            assert_eq!(faces.len(), 1);
+            let f = &faces[0];
+            assert_eq!(f.normal, IVec3::X);
+            assert_eq!(f.cull, Some(IVec3::X));
+            assert!(f.points.iter().all(|p| p.x == 0.5));
+            assert_eq!(f.uv[0], vec2(0., 1.));
+            assert_eq!(f.uv[1], vec2(0.5, 1.));
+            assert_eq!(f.slot, 16);
+            assert!(!atlas.models.opaque(LOG_X));
+            assert_eq!(atlas.models.faces(LOG_Z, [0; 3]).len(), 6);
+        }
+
+        #[test]
+        fn weights_and_multipart_geometry_survive_baking() {
+            use crate::terrain::STONE;
+            let pack=pack(&[
+                ("assets/minecraft/blockstates/stone.json",br#"{"variants":{"":[{"model":"demo:pillar","weight":3},{"model":"demo:pillar","weight":5,"y":90}]}}"#),
+                ("assets/demo/models/pillar.json",br#"{"elements":[
+                    {"from":[0,0,0],"to":[16,2,16],"faces":{"up":{"texture":"demo:tiles"}}},
+                    {"from":[4,2,4],"to":[12,16,12],"faces":{"north":{"texture":"demo:tiles"}}}
+                ]}"#),
+                ("assets/demo/textures/tiles.png",&pixel(76))
+            ]);
+            let atlas = build(&mut vec![pack]);
+            let variants = &atlas.models.0[STONE as usize];
+            assert_eq!(variants.choices.len(), 2);
+            assert_eq!(variants.choices[1].0, 5);
+            assert_eq!(variants.choices[0].1.len(), 2);
+            assert_eq!(variants.choices[0].1[1].uv[0].x, 0.25);
+            assert!(!variants.opaque);
         }
     }
 }

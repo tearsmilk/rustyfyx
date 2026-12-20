@@ -47,6 +47,9 @@ fn key(k: K) -> Option<Key> {
         K::Digit4 => Key::Key4,
         K::Digit5 => Key::Key5,
         K::Digit6 => Key::Key6,
+        K::Digit7 => Key::Key7,
+        K::Digit8 => Key::Key8,
+        K::Digit9 => Key::Key9,
         _ => return None,
     })
 }
@@ -75,8 +78,9 @@ impl Client {
                 )
                 .map_err(|e| e.to_string())?,
         );
-        let gpu = pollster::block_on(Gpu::new(window.clone(), api))?;
-        let game = Game::new(api);
+        let atlas = crate::assets::Atlas::load();
+        let gpu = pollster::block_on(Gpu::new(window.clone(), api, &atlas))?;
+        let game = Game::new(atlas.models, api);
         let start = Instant::now();
         window.set_visible(true);
         window.request_redraw();

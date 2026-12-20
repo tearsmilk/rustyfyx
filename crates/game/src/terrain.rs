@@ -17,7 +17,24 @@ pub const WATER: u32 = 7;
 pub const EARTH: u32 = 8;
 pub const SNOW: u32 = 9;
 pub const SEA: i64 = 4;
-pub const PALETTE: [u32; 6] = [GRASS, STONE, WOOD, BLOOM, LEAF, SAND];
+// Do not renumber saved RFX1 states.
+pub const SLAB: u32 = 10;
+pub const SLAB_TOP: u32 = 11;
+pub const SLAB_DOUBLE: u32 = 12;
+pub const PLANKS: u32 = 13;
+pub const TABLE: u32 = 14;
+pub const LOG_X: u32 = 15;
+pub const LOG_Z: u32 = 16;
+pub const PALETTE: [u32; 9] = [GRASS, STONE, WOOD, BLOOM, LEAF, SAND, SLAB, PLANKS, TABLE];
+
+/// Collision and interaction shapes belong to the state, not the resource pack.
+pub fn vertical_bounds(state: u32) -> (f32, f32) {
+    match state {
+        SLAB => (0., 0.5),
+        SLAB_TOP => (0.5, 1.),
+        _ => (0., 1.),
+    }
+}
 
 pub fn hash(x: i64, z: i64) -> u32 {
     let mut v =

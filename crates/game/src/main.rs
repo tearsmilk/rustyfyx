@@ -7,6 +7,7 @@ mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod graphics;
 mod hud;
+mod models;
 mod player;
 mod render;
 mod terrain;
@@ -63,19 +64,19 @@ struct Game {
     loading_error: bool,
     previous: Option<ChunkKey>,
     spawning: bool,
-    target: Option<Vec3>,
+    target: Option<Vec4>,
     #[cfg(not(target_arch = "wasm32"))]
     graphics: graphics::Settings,
 }
 impl Game {
-    fn new(#[cfg(not(target_arch = "wasm32"))] api: graphics::Api) -> Self {
+    fn new(models: models::Models, #[cfg(not(target_arch = "wasm32"))] api: graphics::Api) -> Self {
         let store = Landscape::new("worlds/blossom-v1");
         let spawn = Player::spawn(store.height(8, 15));
         Self {
             store,
             spawn,
             player: spawn,
-            scene: Scene::new(spawn.base),
+            scene: Scene::new(spawn.base, models),
             client: ClientWorld::default(),
             locked: false,
             help: false,
@@ -130,6 +131,9 @@ impl Game {
             KeyCode::Key4,
             KeyCode::Key5,
             KeyCode::Key6,
+            KeyCode::Key7,
+            KeyCode::Key8,
+            KeyCode::Key9,
         ];
         if let Some(i) = keys.into_iter().position(|k| input.key(k)) {
             self.slot = i;
@@ -180,12 +184,12 @@ impl Game {
             }
         }
         let mut target = self.player.target(self.client.world());
-        if let Some((hit, last)) = target.filter(|_| self.locked && edit) {
+        if let Some(hit) = target.filter(|_| self.locked && edit) {
             let change = if click {
-                Some((hit, 0))
+                Some((hit.cell, 0))
             } else if input.right {
-                last.filter(|&p| !self.player.overlaps(p))
-                    .map(|p| (p, PALETTE[self.slot]))
+                hit.placement(self.client.world(), PALETTE[self.slot])
+                    .filter(|&(p, id)| !self.player.overlaps(p, id))
             } else {
                 None
             };
@@ -199,7 +203,11 @@ impl Game {
             }
         }
 
-        self.target = target.map(|(p, _)| relative(p, self.scene.anchor) + Vec3::splat(0.5));
+        self.target = target.map(|hit| {
+            let (low, high) = terrain::vertical_bounds(self.client.world().state(hit.cell));
+            (relative(hit.cell, self.scene.anchor) + vec3(0.5, (low + high) * 0.5, 0.5))
+                .extend(high - low)
+        });
     }
 }
 impl Drop for Game {
@@ -224,11 +232,14 @@ async fn main() {
 }
 
 async fn gl_game() {
+    let atlas = assets::Atlas::load();
+    let gl = Gl::new(&atlas);
     let mut game = Game::new(
+        atlas.models,
         #[cfg(not(target_arch = "wasm32"))]
         graphics::Api::OpenGl,
     );
-    let gl = Gl::new();
+
     let mut mouse: Vec2 = mouse_position().into();
     prevent_quit();
     while !is_quit_requested() {
@@ -251,7 +262,11 @@ async fn gl_game() {
         let p = &game.player;
         gl.draw(&game.scene, game.eye(), p.direction(), p.yaw, p.pitch);
         if let Some(pos) = game.target {
-            draw_cube_wires(pos, Vec3::splat(1.007), Color::from_hex(0x282834));
+            draw_cube_wires(
+                pos.truncate(),
+                vec3(1.007, pos.w + 0.007, 1.007),
+                Color::from_hex(0x282834),
+            );
         }
         set_default_camera();
         hud::draw(

@@ -1,3 +1,4 @@
+use crate::terrain::{LOG_X, LOG_Z, SLAB, SLAB_DOUBLE, SLAB_TOP, WOOD, vertical_bounds};
 use macroquad::prelude::*;
 use rustyfyx_world::{Position, World, ray};
 
@@ -23,6 +24,75 @@ fn plus(base: Position, d: [i32; 3]) -> Option<Position> {
 const LOW: Vec3 = Vec3::new(-0.3, -1.62, -0.3);
 const HIGH: Vec3 = Vec3::new(0.3, 0.18, 0.3);
 
+#[derive(Debug, Clone, Copy)]
+pub struct Hit {
+    pub cell: Position,
+    pub normal: IVec3,
+    pub height: f32,
+}
+impl Hit {
+    pub fn placement(self, w: &World, item: u32) -> Option<(Position, u32)> {
+        let face = self.normal;
+        if item == SLAB {
+            let above = self.height > 0.5;
+            let merge = match w.state(self.cell) {
+                SLAB => face.y > 0 || (face.y == 0 && above),
+                SLAB_TOP => face.y < 0 || (face.y == 0 && !above),
+                _ => false,
+            };
+            if merge {
+                return Some((self.cell, SLAB_DOUBLE));
+            }
+        }
+        let dest = plus(self.cell, face.to_array())?;
+        let current = w.state(dest);
+        if item == SLAB && matches!(current, SLAB | SLAB_TOP) {
+            return Some((dest, SLAB_DOUBLE));
+        }
+        if current != 0 {
+            return None;
+        }
+        let state = match item {
+            WOOD if face.x != 0 => LOG_X,
+            WOOD if face.z != 0 => LOG_Z,
+            SLAB if face.y < 0 || (face.y == 0 && self.height > 0.5) => SLAB_TOP,
+            _ => item,
+        };
+        Some((dest, state))
+    }
+}
+
+// Slab intersection in camera-relative coordinates. The grid walk alone can
+// visit the empty half of a cell and cannot tell which face the ray entered.
+fn ray_box(origin: Vec3, dir: Vec3, state: u32) -> Option<(IVec3, f32)> {
+    let (low, high) = vertical_bounds(state);
+    let min = vec3(0., low, 0.);
+    let max = vec3(1., high, 1.);
+    let mut near = f32::NEG_INFINITY;
+    let mut far = 8f32;
+    let mut normal = IVec3::ZERO;
+    for axis in 0..3 {
+        if dir[axis] == 0. {
+            if origin[axis] < min[axis] || origin[axis] >= max[axis] {
+                return None;
+            }
+            continue;
+        }
+        let a = (min[axis] - origin[axis]) / dir[axis];
+        let b = (max[axis] - origin[axis]) / dir[axis];
+        if a.min(b) > near {
+            near = a.min(b);
+            normal = IVec3::ZERO;
+            normal[axis] = if dir[axis] > 0. { -1 } else { 1 };
+        }
+        far = far.min(a.max(b));
+        if far < near || far <= 0. {
+            return None;
+        }
+    }
+    Some((normal, (origin.y + near.max(0.) * dir.y).clamp(low, high)))
+}
+
 impl Player {
     pub fn spawn(height: i64) -> Self {
         Self {
@@ -40,9 +110,11 @@ impl Player {
         let (p, q) = self.pitch.sin_cos();
         vec3(s * q, p, -c * q)
     }
-    pub fn overlaps(&self, p: Position) -> bool {
+    pub fn overlaps(&self, p: Position, state: u32) -> bool {
         let v = crate::render::relative(p, self.base);
-        (self.sub + HIGH).cmpgt(v).all() && (self.sub + LOW).cmplt(v + Vec3::ONE).all()
+        let (low, high) = vertical_bounds(state);
+        (self.sub + HIGH).cmpgt(v + Vec3::Y * low).all()
+            && (self.sub + LOW).cmplt(v + vec3(1., high, 1.)).all()
     }
     fn blocked(&self, w: &World, sub: Vec3) -> bool {
         let lo = (sub + LOW).floor().as_ivec3();
@@ -50,7 +122,15 @@ impl Player {
         for x in lo.x..=hi.x {
             for y in lo.y..=hi.y {
                 for z in lo.z..=hi.z {
-                    if plus(self.base, [x, y, z]).is_none_or(|p| w.solid(p)) {
+                    let Some(cell) = plus(self.base, [x, y, z]) else {
+                        return true;
+                    };
+                    let state = w.state(cell);
+                    let (bottom, top) = vertical_bounds(state);
+                    if state != 0
+                        && sub.y + HIGH.y > y as f32 + bottom + 1e-5
+                        && sub.y + LOW.y < y as f32 + top - 1e-5
+                    {
                         return true;
                     }
                 }
@@ -98,7 +178,18 @@ impl Player {
                 }
                 let mut next = self.sub;
                 next[axis] += step[axis];
-                if self.blocked(w, next) {
+                let blocked = self.blocked(w, next);
+                // Raise the full player box first. Never step into a low overhang.
+                let lift = Vec3::Y * 0.5;
+                if blocked
+                    && axis != 1
+                    && !self.flying
+                    && self.grounded
+                    && !self.blocked(w, self.sub + lift)
+                    && !self.blocked(w, next + lift)
+                {
+                    next += lift;
+                } else if blocked {
                     let mut lo = 0.;
                     let mut hi = 1.;
                     for _ in 0..12 {
@@ -126,18 +217,23 @@ impl Player {
         }
     }
 
-    /// The last empty cell before a hit is the placement cell.
-    pub fn target(&self, w: &World) -> Option<(Position, Option<Position>)> {
-        let mut previous = None;
+    pub fn target(&self, w: &World) -> Option<Hit> {
+        let dir = self.direction();
         let from = self.sub.to_array().map(f64::from);
-        let to = (self.sub + self.direction() * 8.).to_array().map(f64::from);
+        let to = (self.sub + dir * 8.).to_array().map(f64::from);
         ray::traverse(from, to, |p| {
             let cell = plus(self.base, p.0)?;
-            if w.solid(cell) {
-                return Some((cell, previous));
+            let state = w.state(cell);
+            if state == 0 {
+                return None;
             }
-            previous = Some(cell);
-            None
+            let origin = self.sub - IVec3::from_array(p.0).as_vec3();
+            let (normal, height) = ray_box(origin, dir, state)?;
+            Some(Hit {
+                cell,
+                normal,
+                height,
+            })
         })
     }
 }
@@ -197,9 +293,11 @@ mod tests {
         p.pitch = 0.;
         let hit = [-2, 1 << 56, 15];
         w.set(hit, true);
-        assert_eq!(p.target(&w), Some((hit, Some(p.base))));
-        assert!(p.overlaps(p.base));
-        assert!(!p.overlaps(hit));
+        let result = p.target(&w).unwrap();
+        assert_eq!(result.cell, hit);
+        assert_eq!(result.placement(&w, WOOD), Some((p.base, LOG_Z)));
+        assert!(p.overlaps(p.base, WOOD));
+        assert!(!p.overlaps(hit, WOOD));
         w.set(hit, false);
         assert!(p.target(&w).is_none());
     }
@@ -213,5 +311,89 @@ mod tests {
         }
         assert_eq!(p.base, [8, 2, 15]);
         assert!((p.sub.y - 0.62).abs() < 0.001);
+    }
+
+    #[test]
+    fn ray_passes_through_empty_half_then_hits_internal_face() {
+        let mut p = Player::spawn(0);
+        let mut w = World::default();
+        p.base = [15, 1 << 56, 16];
+        p.sub = vec3(0.5, 0.75, 0.5);
+        p.yaw = 0.;
+        p.pitch = 0.;
+        let slab = [15, 1 << 56, 15];
+        let wall = [15, 1 << 56, 14];
+        w.set_state(slab, SLAB);
+        w.set_state(wall, WOOD);
+        let hit = p.target(&w).unwrap();
+        assert_eq!(hit.cell, wall);
+        assert_eq!(hit.placement(&w, WOOD), None);
+        assert_eq!(hit.placement(&w, SLAB), Some((slab, SLAB_DOUBLE)));
+        p.pitch = -0.3;
+        let hit = p.target(&w).unwrap();
+        assert_eq!(hit.cell, slab);
+        assert_eq!(hit.normal, IVec3::Y);
+        assert_eq!(hit.placement(&w, SLAB), Some((slab, SLAB_DOUBLE)));
+    }
+    #[test]
+    fn slab_and_pillar_placement_depend_on_face() {
+        let mut w = World::default();
+        let mut hit = Hit {
+            cell: [0; 3],
+            normal: IVec3::X,
+            height: 0.5,
+        };
+        assert_eq!(hit.placement(&w, SLAB), Some(([1, 0, 0], SLAB)));
+        assert_eq!(hit.placement(&w, WOOD), Some(([1, 0, 0], LOG_X)));
+        hit.height = 0.51;
+        assert_eq!(hit.placement(&w, SLAB), Some(([1, 0, 0], SLAB_TOP)));
+        hit.normal = IVec3::NEG_Y;
+        assert_eq!(hit.placement(&w, SLAB), Some(([0, -1, 0], SLAB_TOP)));
+        w.set_state(hit.cell, SLAB_TOP);
+        assert_eq!(hit.placement(&w, SLAB), Some(([0; 3], SLAB_DOUBLE)));
+        hit.cell = [0, i64::MIN, 0];
+        assert_eq!(hit.placement(&w, WOOD), None);
+    }
+    #[test]
+    fn player_stands_half_a_block_lower_on_bottom_slab() {
+        let mut w = World::default();
+        w.set_state([8, 0, 15], SLAB);
+        let mut p = Player::spawn(0);
+        p.flying = false;
+        for _ in 0..60 {
+            p.advance(&w, Vec3::ZERO, 0.02, false);
+        }
+        assert!(p.grounded);
+        assert_eq!(p.base[1], 2);
+        assert!((p.sub.y - 0.12).abs() < 0.001);
+        assert!(p.overlaps([8, 0, 15], SLAB_DOUBLE));
+    }
+
+    #[test]
+    fn step_up_needs_headroom() {
+        for ceiling in [false, true] {
+            let mut w = World::default();
+            for z in 8..=16 {
+                w.set_state([8, 0, z], WOOD);
+                if z < 14 {
+                    w.set_state([8, 1, z], SLAB);
+                }
+                if ceiling {
+                    w.set_state([8, 3, z], WOOD);
+                }
+            }
+            let mut p = Player::spawn(0);
+            p.base = [8, 2, 15];
+            p.sub.y = 0.62;
+            p.pitch = 0.;
+            p.yaw = 0.;
+            p.flying = false;
+            for _ in 0..28 {
+                p.advance(&w, Vec3::Z, 0.02, false);
+            }
+            assert_eq!(p.base[2] < 14, !ceiling);
+            assert!(!p.blocked(&w, p.sub));
+            assert!(p.grounded);
+        }
     }
 }

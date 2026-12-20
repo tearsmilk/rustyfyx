@@ -43,7 +43,7 @@ struct ColorVertex {
     corner[axis] = f32(i & 1u);
     corner[(axis+1u)%3u] = f32((i >> 1u) & 1u);
     corner[(axis+2u)%3u] = f32((i >> 2u) & 1u);
-    let pos = frame.selection_center.xyz + (corner - 0.5) * 1.007;
+    let pos = frame.selection_center.xyz + (corner - 0.5) * vec3f(1.007,frame.selection_center.w+0.007,1.007);
     return ColorVertex(frame.clip * vec4f(pos,1),vec4f(0.157,0.157,0.204,1),vec2f(-1));
 }
 @vertex fn hud(@location(0) xy:vec2f, @location(1) color:vec4f, @location(2) uv:vec2f) -> ColorVertex {
