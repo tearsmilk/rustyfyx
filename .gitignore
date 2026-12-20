@@ -1,0 +1,12 @@
+/target/
+/arch.obj
+/logs/
+/worlds/
+/rustyfyx.graphics
+
+/client.jar
+/resourcepack.zip
+/rustyfyx.hotbar
+/rustyfyx.hotbar.*.tmp
+/rustyfyx.options
+/rustyfyx.*.tmp

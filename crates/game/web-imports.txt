@@ -1,0 +1,7 @@
+quad_storage_get
+quad_storage_has_value
+quad_storage_set
+js_create_string
+js_string_length
+js_unwrap_to_str
+js_free_object
